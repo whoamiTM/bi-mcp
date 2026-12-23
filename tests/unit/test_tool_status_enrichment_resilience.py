@@ -34,7 +34,7 @@ class _StubClient:
         assert cmd == "status"
         return self._status_payload
 
-    def login(self) -> dict[str, Any]:
+    def ensure_login(self) -> dict[str, Any]:
         self.login_calls += 1
         if self._login_raises is not None:
             raise self._login_raises

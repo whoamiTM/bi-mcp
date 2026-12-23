@@ -649,6 +649,15 @@ class BiClient:
         with self._hold(_LOGIN_LOCK):
             return self._login_handshake()
 
+    def ensure_login(self) -> dict[str, Any]:
+        """Log in unless there is a session already; return the login data.
+
+        Use this, not ``login()``: concurrent callers share one handshake.
+        """
+        if not self.session:
+            self._relogin(None)
+        return self.login_data or {}
+
     @contextlib.contextmanager
     def _hold(self, lock: threading.Lock) -> Iterator[None]:
         """Hold a login lock, waiting for it at most the HTTP timeout.
@@ -676,8 +685,8 @@ class BiClient:
         # Step 1 always returns result:"fail" + session. If it returns success
         # immediately, the server is in no-LAN-password mode and we're done.
         if step1.get("result") == "success":
-            self.session = step1.get("session")
             self.login_data = step1.get("data", {})
+            self.session = step1.get("session")
             log.debug("Login: server accepted unauthenticated session")
             return self.login_data
 
@@ -697,8 +706,9 @@ class BiClient:
             )
             raise BiAuthFailed(f"Blue Iris rejected login: {reason}")
 
-        self.session = sess
+        # login_data first: ensure_login() reads it unlocked once session is set.
         self.login_data = step2.get("data", {})
+        self.session = sess
         log.info("Login successful; BI version=%s", self.login_data.get("version"))
         return self.login_data
 
@@ -711,7 +721,7 @@ class BiClient:
         verify ``result`` rather than treat absence-of-data as the response.
         """
         if not self.session:
-            self._relogin(None)
+            self.ensure_login()
         body: dict[str, Any] = {"cmd": cmd, "session": self.session, **payload}
         log.debug("Call (raw) cmd=%s", cmd)
         return self._call_with_auth_retry(cmd, body)
@@ -763,7 +773,7 @@ class BiClient:
     def call(self, cmd: str, **payload: Any) -> Any:
         """Call a Blue Iris JSON cmd. Logs in lazily, retries once on session expiry."""
         if not self.session:
-            self._relogin(None)
+            self.ensure_login()
 
         body: dict[str, Any] = {"cmd": cmd, "session": self.session, **payload}
         log.debug("Call cmd=%s", cmd)
@@ -785,7 +795,7 @@ class BiClient:
         an empty image is never valid.
         """
         if not self.session:
-            self._relogin(None)
+            self.ensure_login()
         params_session = self.session
         body, ctype, status = self._get_raw(path, {**params, "session": params_session})
         if status in (401, 403) or (status < 400 and not body):
@@ -910,7 +920,7 @@ class BiClients:
         """Like ``admin`` but actively logs in to find out.
 
         When no explicit admin client is configured, this forces a
-        ``read.login()`` (if it hasn't happened yet) so the lazy BI_USER-as-
+        ``read`` login (if it hasn't happened yet) so the lazy BI_USER-as-
         admin probe can answer correctly even on a fresh process whose first
         tool call is admin-gated. Returns None only after BI has confirmed
         the user lacks admin (or if the login itself fails — caller's
@@ -922,7 +932,7 @@ class BiClients:
         if self._explicit_admin is not None:
             return self._explicit_admin
         if self.read.login_data is None:
-            self.read.login()
+            self.read.ensure_login()
         if self.read.login_data is not None and self.read.login_data.get("admin"):
             return self.read
         return None
@@ -1015,7 +1025,7 @@ class BiClients:
         """Call an admin-gated BI cmd. Re-tags BiAuthFailed from the admin
         client as BiAdminAuthFailed so the hint points at the right env vars.
 
-        Triggers a ``read.login()`` if no explicit admin client is configured
+        Triggers a ``read`` login if no explicit admin client is configured
         and BI hasn't been contacted yet — see ``resolve_admin``.
         """
         admin = self.resolve_admin()
@@ -1045,7 +1055,7 @@ class BiClients:
         """Force admin auth.
 
         For shape (1) — explicit admin client — logs in if needed. For
-        shape (2) — read-doubles-as-admin — forces ``read.login()`` and
+        shape (2) — read-doubles-as-admin — logs ``read`` in if needed and
         returns its data only if the user actually has admin. Raises
         ``BiAdminAuthFailed`` on auth failure, ``BiAuthFailed`` on
         no-admin-available (consistent with ``admin_or_raise``).
@@ -1054,12 +1064,12 @@ class BiClients:
             if self._explicit_admin.login_data is not None:
                 return self._explicit_admin.login_data
             try:
-                return self._explicit_admin.login()
+                return self._explicit_admin.ensure_login()
             except BiAuthFailed as e:
                 raise BiAdminAuthFailed(str(e)) from e
         # No explicit admin — probe `read`.
         if self.read.login_data is None:
-            self.read.login()
+            self.read.ensure_login()
         if not (self.read.login_data or {}).get("admin"):
             raise BiAuthFailed(
                 "This tool requires admin BI credentials. The configured "
@@ -1093,8 +1103,8 @@ class BiClients:
     def login_data(self) -> dict[str, Any] | None:
         return self.read.login_data
 
-    def login(self) -> dict[str, Any]:
-        return self.read.login()
+    def ensure_login(self) -> dict[str, Any]:
+        return self.read.ensure_login()
 
     def close(self) -> None:
         self.read.close()

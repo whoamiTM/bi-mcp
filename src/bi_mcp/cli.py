@@ -82,7 +82,7 @@ def cli_main(argv: list[str]) -> int:
     if argv[0] == "check":
         try:
             client = from_env()
-            data = client.login()
+            data = client.ensure_login()
             version = data.get("version", "unknown")
             cams = client.call("camlist")
             ncams = len(cams) if isinstance(cams, list) else 0

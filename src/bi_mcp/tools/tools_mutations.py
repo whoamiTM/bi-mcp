@@ -88,7 +88,7 @@ def _pick_clipcreate_client(client: BiClients):
             return bic
         from ..errors import BiAuthFailed
         try:
-            bic.login()
+            bic.ensure_login()
         except BiAuthFailed as e:
             if on_auth_fail_reraise_as is not None:
                 raise on_auth_fail_reraise_as(str(e)) from e
@@ -276,7 +276,7 @@ def _tool_set_profile(client: BiClients, args: dict) -> Any:
             ) from e
     else:
         if not client.login_data:
-            client.login()
+            client.ensure_login()
         profiles = (client.login_data or {}).get("profiles") or []
         if not isinstance(profiles, list):
             profiles = []

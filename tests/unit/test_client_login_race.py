@@ -11,13 +11,18 @@ another handshake is still open gets the same token.
 
 from __future__ import annotations
 
+import ast
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
-from bi_mcp.client import BiClient
+import bi_mcp
+from bi_mcp.client import BiClient, BiClients
 from bi_mcp.errors import BiUnreachable
+from bi_mcp.tools.tools_mutations import _pick_clipcreate_client
+from bi_mcp.tools.tools_status import _tool_get_session
 
 # How long the fake holds step 1 open for a second login to arrive. Once
 # logins are serialised none can, so each passing run waits this out once.
@@ -191,3 +196,81 @@ def test_failed_login_releases_the_lock(monkeypatch: pytest.MonkeyPatch) -> None
         admin.login()
     read.login()
     assert bi.owner[read.session] == "read"
+
+
+@pytest.mark.parametrize("path", ["bi_get_session", "resolve_admin", "admin_login", "export_client"])
+def test_concurrent_first_use_through_the_pair_shares_one_login(
+    monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    n = 4
+    logins: list[int] = []
+    all_in = threading.Barrier(n)
+
+    def handshake(self: BiClient) -> dict:
+        logins.append(1)
+        time.sleep(0.2)  # long enough for the other callers to queue
+        self.login_data = {"admin": True, "clipcreate": True}
+        self.session = "s1"
+        return self.login_data
+
+    monkeypatch.setattr(BiClient, "_login_handshake", handshake)
+    clients = BiClients(BiClient(host="test", port=81, user="u", password="p"), None)
+    use = {
+        "bi_get_session": lambda: _tool_get_session(clients, {}),
+        "resolve_admin": clients.resolve_admin,
+        "admin_login": clients.admin_login,
+        "export_client": lambda: _pick_clipcreate_client(clients),
+    }[path]
+    results: list[object] = []
+
+    def run() -> None:
+        all_in.wait(5)
+        results.append(use())
+
+    threads = [threading.Thread(target=run, daemon=True) for _ in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert len(results) == n and all(results)
+    assert len(logins) == 1
+
+
+def test_session_is_published_only_with_its_login_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``ensure_login`` skips the lock once ``session`` is set, so
+    ``login_data`` has to be in place by then."""
+    published: list[object] = []
+
+    class Watched(BiClient):
+        def __setattr__(self, name: str, value: object) -> None:
+            if name == "session" and value:
+                published.append(self.login_data)
+            super().__setattr__(name, value)
+
+    bi = _FakeBi()
+    monkeypatch.setattr(BiClient, "_post", lambda self, body: bi.post(self, body))
+    Watched(host="test", port=81, user="read", password="p").ensure_login()
+    monkeypatch.setattr(
+        BiClient, "_post",
+        lambda self, body: {"result": "success", "session": "open", "data": {"admin": False}},
+    )
+    Watched(host="test", port=81, user="read", password="p").ensure_login()
+    assert published == [{"admin": False}, {"admin": False}]
+
+
+def test_nothing_calls_login_directly() -> None:
+    """Every caller goes through ``ensure_login``; a direct ``login()`` runs a
+    redundant handshake that queues other callers behind it."""
+    src = Path(bi_mcp.__file__).parent
+    calls = []
+    for f in sorted(src.rglob("*.py")):
+        for fn in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                calls += [
+                    (f.name, fn.name)
+                    for c in ast.walk(fn)
+                    if isinstance(c, ast.Call)
+                    and isinstance(c.func, ast.Attribute)
+                    and c.func.attr == "login"
+                ]
+    assert calls == [("client.py", "_relogin")]

@@ -50,7 +50,7 @@ def _tool_get_status(client: BiClients, args: dict) -> Any:
     profiles = None
     try:
         if not client.login_data:
-            client.login()
+            client.ensure_login()
         if isinstance(client.login_data, dict):
             candidate = client.login_data.get("profiles")
             if isinstance(candidate, list):
@@ -68,7 +68,7 @@ def _tool_get_status(client: BiClients, args: dict) -> Any:
 @log_tool_usage("bi_get_session")
 def _tool_get_session(client: BiClients, args: dict) -> Any:
     if not client.login_data:
-        client.login()
+        client.ensure_login()
     raw = client.login_data or {}
     if args.get("raw"):
         return raw
@@ -82,7 +82,7 @@ def _tool_get_session(client: BiClients, args: dict) -> Any:
 
 @log_tool_usage("bi_get_sysconfig")
 def _tool_get_sysconfig(client: BiClients, args: dict) -> Any:
-    # resolve_admin() triggers read.login() if needed so the lazy
+    # resolve_admin() logs the read client in if needed so the lazy
     # BI_USER-as-admin probe answers correctly on a fresh process.
     if client.resolve_admin() is None:
         raise BiAdminRequired(
