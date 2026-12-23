@@ -43,6 +43,12 @@ log = get_logger()
 
 DEFAULT_TIMEOUT = 10.0
 
+# One login handshake at a time, across every client in this process. BI
+# appears to hand overlapping handshakes the same session token, so the second
+# login takes over the first one's session: the admin client then got "Access
+# denied" on every cmd until restart (BI 5.9.9.71, inferred from its log).
+_LOGIN_LOCK = threading.Lock()
+
 # BI reports ``result:"fail"`` for expired sessions AND legitimate cmd
 # failures alike; the ``data.reason`` text is the only discriminator.
 # Whitelist sourced from ha-blueiris (api/blue_iris_api.py:275-288), which
@@ -639,6 +645,11 @@ class BiClient:
 
     def login(self) -> dict[str, Any]:
         """Perform the two-step MD5 handshake. Returns the login response ``data``."""
+        with _LOGIN_LOCK:
+            return self._login_handshake()
+
+    def _login_handshake(self) -> dict[str, Any]:
+        """The handshake itself; call only via ``login()``, which serialises it."""
         log.debug("Login step 1: requesting session for user=%s", self.user)
         # Deliberately _post, NOT _call_with_auth_retry: step 1's fail reply
         # is the expected handshake response, not an auth failure to classify.
