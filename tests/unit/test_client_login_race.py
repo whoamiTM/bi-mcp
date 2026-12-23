@@ -16,6 +16,7 @@ import threading
 import pytest
 
 from bi_mcp.client import BiClient
+from bi_mcp.errors import BiUnreachable
 
 # How long the fake holds step 1 open for a second login to arrive. Once
 # logins are serialised none can, so each passing run waits this out once.
@@ -71,3 +72,36 @@ def test_overlapping_logins_get_separate_sessions(monkeypatch: pytest.MonkeyPatc
     assert admin.session != read.session
     assert bi.owner == {admin.session: "admin", read.session: "read"}
     assert admin.call("camconfig", camera="SecCam_1") == {"ok": True}
+
+
+def test_login_queued_behind_a_stalled_one_gives_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """BI accepting connections but never answering must not make each queued
+    login wait out every login ahead of it."""
+    bi = _FakeBi()
+    stalled, release = threading.Event(), threading.Event()
+
+    def post(self: BiClient, body: dict) -> dict:
+        if self.user == "admin" and "response" not in body:
+            stalled.set()
+            release.wait(5)
+        return bi.post(self, body)
+
+    monkeypatch.setattr(BiClient, "_post", post)
+    admin = BiClient(host="test", port=81, user="admin", password="p")
+    read = BiClient(host="test", port=81, user="read", password="p", timeout=0.1)
+
+    t = threading.Thread(target=admin.login, daemon=True)
+    t.start()
+    try:
+        assert stalled.wait(5)
+        with pytest.raises(BiUnreachable):
+            read.login()
+        assert t.is_alive(), "read should have given up while admin was still stalled"
+    finally:
+        release.set()
+        t.join(timeout=5)
+
+    # Giving up must leave the lock usable for both sides.
+    assert bi.owner[admin.session] == "admin"
+    read.login()
+    assert bi.owner[read.session] == "read"

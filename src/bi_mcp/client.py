@@ -627,6 +627,7 @@ class BiClient:
         self.port = int(port)
         self.user = user
         self._password = password
+        self._timeout = timeout
         self.session: str | None = None
         self.login_data: dict[str, Any] | None = None
         # Serialises auth-retry re-logins. Tool calls run concurrently on
@@ -645,8 +646,17 @@ class BiClient:
 
     def login(self) -> dict[str, Any]:
         """Perform the two-step MD5 handshake. Returns the login response ``data``."""
-        with _LOGIN_LOCK:
+        # Bounded: if BI is hanging, each queued login would otherwise wait out
+        # every one ahead of it before its own HTTP timeout even starts.
+        if not _LOGIN_LOCK.acquire(timeout=self._timeout):
+            raise BiUnreachable(
+                f"Blue Iris at {self.host}:{self.port} timed out: another login "
+                f"was still waiting on it after {self._timeout:g}s"
+            )
+        try:
             return self._login_handshake()
+        finally:
+            _LOGIN_LOCK.release()
 
     def _login_handshake(self) -> dict[str, Any]:
         """The handshake itself; call only via ``login()``, which serialises it."""
