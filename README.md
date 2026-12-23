@@ -34,10 +34,14 @@ more) register only when you explicitly opt in by setting
 `BI_MCP_ALLOW_MUTATIONS=1`. The project is MIT-licensed.
 
 > **Compatibility note:** bi-mcp is built and tested against Blue Iris
-> **5.x** (specifically 5.9.9.71). Blue Iris 6 is out but has not been
-> tested. Some tools call undocumented BI endpoints whose response shapes
-> may have changed in 6.x. If you run bi-mcp against Blue Iris 6 and
-> something works (or breaks), open an issue so I can update this note.
+> **5.x** (specifically 5.9.9.71). I have not tested Blue Iris 6 myself,
+> but a user ran a June 2026 version against 6.0.7.4 and
+> [reported no regressions](https://github.com/imfloridaguy/blue-iris-mcp/pull/1)
+> in the read-only tools they could test. They did not test the tools that
+> change settings, or the four that need `.reg` exports (`bi_get_reg`,
+> `bi_get_actionset`, `bi_audit_actions`, `bi_explain_alert_chain`). If you
+> run bi-mcp against Blue Iris 6 and something works (or breaks), open an
+> issue so I can update this note.
 
 ---
 
