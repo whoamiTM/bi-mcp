@@ -646,17 +646,25 @@ class BiClient:
 
     def login(self) -> dict[str, Any]:
         """Perform the two-step MD5 handshake. Returns the login response ``data``."""
-        # Bounded: if BI is hanging, each queued login would otherwise wait out
-        # every one ahead of it before its own HTTP timeout even starts.
-        if not _LOGIN_LOCK.acquire(timeout=self._timeout):
+        with self._hold(_LOGIN_LOCK):
+            return self._login_handshake()
+
+    @contextlib.contextmanager
+    def _hold(self, lock: threading.Lock) -> Iterator[None]:
+        """Hold a login lock, waiting for it at most the HTTP timeout.
+
+        If BI is hanging, each queued login would otherwise wait out every one
+        ahead of it before its own HTTP timeout even starts.
+        """
+        if not lock.acquire(timeout=self._timeout):
             raise BiUnreachable(
-                f"Blue Iris at {self.host}:{self.port} timed out: another login "
-                f"was still waiting on it after {self._timeout:g}s"
+                f"Blue Iris at {self.host}:{self.port} timed out: still queued "
+                f"behind other logins after {self._timeout:g}s"
             )
         try:
-            return self._login_handshake()
+            yield
         finally:
-            _LOGIN_LOCK.release()
+            lock.release()
 
     def _login_handshake(self) -> dict[str, Any]:
         """The handshake itself; call only via ``login()``, which serialises it."""
@@ -703,7 +711,7 @@ class BiClient:
         verify ``result`` rather than treat absence-of-data as the response.
         """
         if not self.session:
-            self.login()
+            self._relogin(None)
         body: dict[str, Any] = {"cmd": cmd, "session": self.session, **payload}
         log.debug("Call (raw) cmd=%s", cmd)
         return self._call_with_auth_retry(cmd, body)
@@ -739,6 +747,7 @@ class BiClient:
 
     def _relogin(self, stale: str | None) -> str | None:
         """Re-login after ``stale`` was rejected; return the token to retry with.
+        ``None`` means there was no session yet (a first call).
 
         Under ``_relogin_lock``, and only if the shared token is still the one
         that failed — if an overlapping call already replaced it, reuse that
@@ -746,15 +755,15 @@ class BiClient:
         concurrent reader can pick up ``None``, and the caller retries with
         the value returned here rather than re-reading the shared field.
         """
-        with self._relogin_lock:
-            if self.session is None or self.session == stale:
+        with self._hold(self._relogin_lock):
+            if not self.session or self.session == stale:
                 self.login()
             return self.session
 
     def call(self, cmd: str, **payload: Any) -> Any:
         """Call a Blue Iris JSON cmd. Logs in lazily, retries once on session expiry."""
         if not self.session:
-            self.login()
+            self._relogin(None)
 
         body: dict[str, Any] = {"cmd": cmd, "session": self.session, **payload}
         log.debug("Call cmd=%s", cmd)
@@ -776,7 +785,7 @@ class BiClient:
         an empty image is never valid.
         """
         if not self.session:
-            self.login()
+            self._relogin(None)
         params_session = self.session
         body, ctype, status = self._get_raw(path, {**params, "session": params_session})
         if status in (401, 403) or (status < 400 and not body):

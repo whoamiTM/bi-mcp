@@ -12,6 +12,7 @@ another handshake is still open gets the same token.
 from __future__ import annotations
 
 import threading
+import time
 
 import pytest
 
@@ -103,5 +104,90 @@ def test_login_queued_behind_a_stalled_one_gives_up(monkeypatch: pytest.MonkeyPa
 
     # Giving up must leave the lock usable for both sides.
     assert bi.owner[admin.session] == "admin"
+    read.login()
+    assert bi.owner[read.session] == "read"
+
+
+def test_relogin_queued_behind_a_stalled_one_gives_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Same bound for calls on one client whose shared session expired: they
+    queue on the client's own re-login lock, not the process-wide one."""
+    stalled, release = threading.Event(), threading.Event()
+
+    def login(self: BiClient) -> dict:
+        stalled.set()
+        release.wait(5)
+        self.session = "fresh"
+        return {}
+
+    monkeypatch.setattr(BiClient, "login", login)
+    c = BiClient(host="test", port=81, user="read", password="p", timeout=0.1)
+    c.session = "stale"
+
+    t = threading.Thread(target=c._relogin, args=("stale",), daemon=True)
+    t.start()
+    try:
+        assert stalled.wait(5)
+        with pytest.raises(BiUnreachable):
+            c._relogin("stale")
+        assert t.is_alive(), "should have given up while the first was still stalled"
+    finally:
+        release.set()
+        t.join(timeout=5)
+
+    assert c._relogin("stale") == "fresh"
+
+
+@pytest.mark.parametrize("method", ["call", "call_raw", "get_bytes"])
+def test_concurrent_first_calls_share_one_login(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """Logins run one at a time, so a redundant login per caller would make
+    callers time out waiting on each other when BI is slow but working."""
+    n = 4
+    logins: list[int] = []
+    all_in = threading.Barrier(n)
+
+    def login(self: BiClient) -> dict:
+        logins.append(1)
+        time.sleep(0.2)  # long enough for the other callers to queue
+        self.session = "s1"
+        return {}
+
+    monkeypatch.setattr(BiClient, "login", login)
+    monkeypatch.setattr(BiClient, "_post", lambda self, body: {"result": "success", "data": {}})
+    monkeypatch.setattr(BiClient, "_get_raw", lambda self, path, params: (b"x", "image/jpeg", 200))
+    c = BiClient(host="test", port=81, user="read", password="p")
+    errors: list[Exception] = []
+
+    def run() -> None:
+        try:
+            all_in.wait(5)
+            getattr(c, method)("status")
+        except Exception as e:  # noqa: BLE001 - reported by the assert below
+            errors.append(e)
+
+    threads = [threading.Thread(target=run, daemon=True) for _ in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert not any(t.is_alive() for t in threads)
+    assert errors == []
+    assert len(logins) == 1
+
+
+def test_failed_login_releases_the_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    bi = _FakeBi()
+
+    def post(self: BiClient, body: dict) -> dict:
+        if self.user == "admin":
+            raise BiUnreachable("down")
+        return bi.post(self, body)
+
+    monkeypatch.setattr(BiClient, "_post", post)
+    admin = BiClient(host="test", port=81, user="admin", password="p")
+    read = BiClient(host="test", port=81, user="read", password="p", timeout=0.1)
+    with pytest.raises(BiUnreachable):
+        admin.login()
     read.login()
     assert bi.owner[read.session] == "read"
