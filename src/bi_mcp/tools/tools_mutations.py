@@ -1707,7 +1707,7 @@ def _set_camera(
 
     # ----- Write -----------------------------------------------------------
     if rename_slot is not None:
-        rename_slot.claim(camera, payload["rename"])
+        rename_slot.claim(camera, payload["rename"], raw_pre)
     raw = client.admin_call_raw("camconfig", camera=camera, **payload)
     if raw.get("result") == "fail":
         data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
@@ -1803,7 +1803,9 @@ def _set_camera(
     elif op_name in _VERIFY_VIA_CAMLIST:
         verify_method = "camlist"
         try:
-            new_value, _row = _verify_camlist(client, camera, op_name)
+            new_value, row = _verify_camlist(client, camera, op_name)
+            if rename_slot is not None:
+                rename_slot.release_listed([row])
         except BiError as e:  # any verify-side failure; write already accepted
             verify_inconclusive = e
         if verify_inconclusive is None:

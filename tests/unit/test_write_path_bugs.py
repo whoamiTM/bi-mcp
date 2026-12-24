@@ -161,48 +161,75 @@ def test_rename_refused_when_the_lock_file_cannot_be_opened(monkeypatch, tmp_pat
     assert bi.writes == []
 
 
-@pytest.mark.parametrize("fails", [False, True], ids=["killed", "timed-out"])
-def test_name_stays_taken_before_bi_lists_it(monkeypatch, fails) -> None:
-    """The first process dies, or times out, before BI lists the name."""
-    bi = _Bi()
-    first = _Client(bi)
+def _send_unlisted(bi, camera, name, exc=BiUnreachable("timed out")):
+    """BI receives the rename but does not list it; the caller gets ``exc``."""
+    client = _Client(bi)
 
     def write(cmd, camera, rename):
-        bi.writes.append((camera, rename))  # BI has it, but doesn't list it yet
-        raise BiUnreachable("timed out") if fails else KeyboardInterrupt
+        bi.writes.append((camera, rename))
+        raise exc
 
-    first.admin_call_raw = write
-    with pytest.raises((BiUnreachable, KeyboardInterrupt)):
-        _rename(first, "A", "Same")
+    client.admin_call_raw = write
+    with pytest.raises(type(exc)):
+        _rename(client, camera, name)
+
+
+@pytest.mark.parametrize("exc", [BiUnreachable("timed out"), KeyboardInterrupt()])
+@pytest.mark.parametrize("offset", [0, 121, 300, -300, 30 * 86400])
+def test_name_stays_taken_until_bi_lists_it(monkeypatch, exc, offset) -> None:
+    """Neither time nor a clock step shows that a sent rename won't land."""
+    bi = _Bi()
+    _send_unlisted(bi, "A", "Same", exc)
+    then = time.time() + offset
+    monkeypatch.setattr("time.time", lambda: then)
     with pytest.raises(BiError, match="Nothing was sent"):
         _rename(_Client(bi), "B", " same")
     assert bi.writes == [("A", "Same")]
-    _rename(_Client(bi), "B", "Else")  # other names, and A itself, are free
-    _rename(_Client(bi), "A", "Same")
 
-    later = time.time() + rl.PENDING_S + 1
-    monkeypatch.setattr("time.time", lambda: later)
-    bi.names = {"A": "Cam A", "B": "Cam B"}
+    bi.names["A"] = "Same"  # it lands
+    with pytest.raises(BiBadRequest, match="collides"):
+        _rename(_Client(bi), "B", "Same")
+    _rename(_Client(bi), "A", "Else")
     assert _rename(_Client(bi), "B", "Same")["ok"] is True
 
 
-def test_cut_off_record_refuses_until_it_is_old(monkeypatch) -> None:
-    rl.LOCK_PATH.with_suffix(".json").write_text('[{"camera": "A", "na')
+def test_rename_that_never_landed_is_cleared_by_sending_it_again() -> None:
     bi = _Bi()
-    with pytest.raises(BiError, match="Nothing was sent"):
-        _rename(_Client(bi), "B", "New")
-    assert bi.writes == []
-    later = time.time() + rl.PENDING_S + 1
-    monkeypatch.setattr("time.time", lambda: later)
+    _send_unlisted(bi, "A", "Same")
+    _rename(_Client(bi), "B", "Unrelated")
+    with pytest.raises(BiError, match="send that same rename again"):
+        _rename(_Client(bi), "A", "Other")  # "Same" could still land after it
+    _rename(_Client(bi), "A", "Same")
+    _rename(_Client(bi), "A", "Other")
+    assert _rename(_Client(bi), "B", "Same")["ok"] is True
+
+
+def test_landed_rename_leaves_nothing_behind_for_a_later_ui_rename() -> None:
+    bi = _Bi()
+    _rename(_Client(bi), "A", "New")
+    bi.names["A"] = "Set in the BI UI"
+    assert _rename(_Client(bi), "A", "Newer")["ok"] is True
     assert _rename(_Client(bi), "B", "New")["ok"] is True
 
 
-@pytest.mark.parametrize("step", ["os.replace", "pathlib.Path.write_text"])
+def test_damaged_record_refuses_until_deleted(monkeypatch) -> None:
+    record = rl.LOCK_PATH.with_suffix(".json")
+    record.write_text('[{"camera": "A", "na')
+    bi = _Bi()
+    later = time.time() + 30 * 86400
+    monkeypatch.setattr("time.time", lambda: later)
+    with pytest.raises(BiError, match="delete that file"):
+        _rename(_Client(bi), "B", "New")
+    assert bi.writes == []
+    record.unlink()
+    assert _rename(_Client(bi), "B", "New")["ok"] is True
+
+
+@pytest.mark.parametrize("step", ["os.replace", "os.fsync"])
 def test_failed_record_refuses_and_keeps_earlier_ones(monkeypatch, step) -> None:
     """A full disk must not forget a name BI has not listed yet."""
     bi = _Bi()
-    _rename(_Client(bi), "A", "Same")
-    bi.names["A"] = "Cam A"
+    _send_unlisted(bi, "A", "Same")
 
     def full(*a, **k):
         raise OSError(28, "No space left on device")
@@ -239,7 +266,6 @@ def test_default_lock_is_one_absolute_path_and_outlasts_a_rename() -> None:
     }
     assert len(paths) == 1 and paths.pop().endswith("rename.lock")
     assert rl.WAIT_S > 12  # two renames of ~6s each
-    assert rl.PENDING_S > 2 * client_mod.DEFAULT_TIMEOUT
 
 
 # --- reset / reboot ---------------------------------------------------------
