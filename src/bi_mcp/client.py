@@ -23,6 +23,7 @@ import hashlib
 import json
 import re
 import threading
+import time
 from typing import Any, Iterator
 
 import httpx
@@ -48,6 +49,11 @@ DEFAULT_TIMEOUT = 10.0
 # login takes over the first one's session: the admin client then got "Access
 # denied" on every cmd until restart (BI 5.9.9.71, inferred from its log).
 _LOGIN_LOCK = threading.Lock()
+
+# After BI rejects a login, the same client reuses that answer for this long.
+# Otherwise parallel calls each send the same wrong password, and BI bans the
+# address after a few rejections.
+_REJECTED_LOGIN_COOLDOWN = 10.0
 
 # BI reports ``result:"fail"`` for expired sessions AND legitimate cmd
 # failures alike; the ``data.reason`` text is the only discriminator.
@@ -630,6 +636,8 @@ class BiClient:
         self._timeout = timeout
         self.session: str | None = None
         self.login_data: dict[str, Any] | None = None
+        # (when, message) of the last rejected login; used under _LOGIN_LOCK.
+        self._login_rejected: tuple[float, str] | None = None
         self._http = httpx.Client(
             base_url=f"http://{self.host}:{self.port}",
             timeout=timeout,
@@ -754,7 +762,19 @@ class BiClient:
             )
         try:
             if not self.session or self.session == stale:
-                self._handshake()
+                if self._login_rejected is not None:
+                    when, message = self._login_rejected
+                    if time.monotonic() - when < _REJECTED_LOGIN_COOLDOWN:
+                        raise BiAuthFailed(
+                            f"{message} (not re-sent: rejected less than "
+                            f"{_REJECTED_LOGIN_COOLDOWN:g}s ago)"
+                        )
+                try:
+                    self._handshake()
+                except BiAuthFailed as e:
+                    self._login_rejected = (time.monotonic(), str(e))
+                    raise
+                self._login_rejected = None
             return self.session
         finally:
             _LOGIN_LOCK.release()

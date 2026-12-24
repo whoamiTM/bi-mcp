@@ -37,7 +37,7 @@ here. Read this first when entering a fresh session.
 | "Move PTZ to preset N" (requires mutations)                              | `bi_get_ptz_status` first → `bi_set_ptz_preset(...)`     |
 | "Change to night profile" (requires mutations)                           | `bi_get_status` first → `bi_set_profile(...)` → revert   |
 | "Export an MP4 of this alert / clip" (requires mutations + `clipcreate`) | `bi_export_clip(mode="create", path=…, startms=…)` → poll w/ `mode="status"` |
-| "Rename / hide / enable / pause / reboot camera X" (requires mutations)  | `bi_set_camera(camera="…", op="…")` — read op list from tool docstring first |
+| "Rename / hide / enable / pause / reboot camera X" (requires mutations)  | `bi_set_camera(camera="…", <op>=…)`, e.g. `hide=true` — one op per call; read op list from tool docstring first |
 
 For static facts (camera → IP, role, friendly name), do **not** call
 `bi_list_cameras` — those are cached in user-level memory at
@@ -286,7 +286,8 @@ bi_list_alerts(camera="SecCam_3", limit=1)  → memo should appear
 | true  | true       | `reset`/`reboot` only: BI accepted AND the stream dip was observed | Done |
 | true  | false      | BI accepted but post-read couldn't confirm (verify-side blip, or stream-dip not seen for reboot/reset) | Re-read state manually; do NOT blindly retry — some ops are not idempotent (`pause` is additive, `reboot`/`reset` are disruptive) |
 | true  | omitted    | All other ops: BI accepted AND the camconfig/camlist post-read confirmed the change | Done |
-| false | —          | BI rejected the write | Read `reason` and decide |
+| false | present    | BI's reply had no `success`, so the write may or may not have run. `verified: true` means the read-back shows the change | Read `reason` and the current state before retrying |
+| false | omitted    | BI rejected the write | Read `reason` and decide |
 
 When `verified=false`, look at `verify_error_kind`:
 
@@ -297,8 +298,8 @@ When `verified=false`, look at `verify_error_kind`:
   transient; one retry is usually fine, but still re-read first to avoid
   duplicating non-idempotent side effects.
 - `verify_error` — the verify read failed some other way (HTTP 5xx,
-  non-JSON, 404) after the write was accepted. Both `bi_set_camera` and
-  `bi_set_profile` return it. Re-read before retrying.
+  non-JSON, 404) after the write was accepted. `bi_set_camera`,
+  `bi_set_profile` and `bi_update_record` return it. Re-read before retrying.
 - `verify_mismatch` — the post-read shows a value other than the one sent.
   `bi_set_profile` returns it on a profile mismatch or an unchanged `lock`
   after `-1` (a second `-1` toggles again). `bi_set_camera` returns it for
@@ -313,7 +314,10 @@ camera's long or short name (case and surrounding whitespace ignored) is
 refused before anything is sent, as is a rename when camlist can't be read.
 Blue Iris accepts duplicate names, and renaming onto another camera's name,
 even briefly, wiped that camera's config on a live install. Never rename a
-camera "to test" on a production NVR.
+camera "to test" on a production NVR. Renames run one at a time across all
+bi-mcp processes on the machine (a lock file in the user cache dir), so one
+may wait up to 30s and then refuse with nothing sent. Not covered: bi-mcp on
+another machine, or a rename made in the BI UI at the same moment.
 
 ### Rule 3 — Revert global state before turn end
 
@@ -378,7 +382,7 @@ at the BI UI.
 
 Every shipped mutating tool takes the target value from the caller:
 `bi_set_profile(profile=…)`, `bi_set_ptz_preset(preset=…)`,
-`bi_set_camera(op=…, …)`, `bi_update_record(memo=…, flags=…)`,
+`bi_set_camera(camera=…, <op>=…)`, `bi_update_record(memo=…, flags=…)`,
 `bi_export_clip(path=…, startms=…)`, `bi_trigger_camera(camera=…)`.
 The operator decides what's correct; the tool applies it.
 
@@ -468,15 +472,19 @@ Two opt-outs:
 The verify step also guards against silent side effects on the other
 three named bits: if the caller made no flag claims AND auto-preserve
 isn't active, post-write drift in `protected` / `archive` /
-`export_flag` raises `BiError` rather than silently returning success.
+`export_flag` comes back as `verified: false` rather than silent success.
 This protects against future BI builds that might mutate additional
 flag bits we haven't characterized.
+
+`verified` is always present. Once BI accepted the write, a failed verify read
+or a mismatch is reported as `verified: false` + `verify_error_kind` (Rule 2),
+never raised, so `previous_memo` / `previous_flags` are there to revert with.
 
 ### Rule 8 — `bi_set_camera` op-specific gotchas
 
 - **output**: the BI reply echoes the *pre-write* value, not the new one. The tool re-reads `bi_get_camera_config` to verify — do not interpret the raw reply value as the post-write state.
 - **audio**: toggling audio restarts the camera's stream (~1-2s reconnect lag). Don't follow immediately with a state-sensitive read.
-- **profile+lock (op="profile")**: setting `profile=-1` on an *enabled* camera is silently coerced to 0 (scheduled) by BI. Only works as "hold at -1" on a *disabled* camera. Verify the post-write value rather than assuming the requested profile landed.
+- **profile+lock**: setting `profile=-1` on an *enabled* camera is silently coerced to 0 (scheduled) by BI. Only works as "hold at -1" on a *disabled* camera. Verify the post-write value rather than assuming the requested profile landed.
 - **pause**: pause codes are *additive* (bitmask). Probe with `bi_get_camera_config` to see the current `pause` value before setting, or you may clear a pause set by a different caller.
 - **reset**: this is a *stream reload*, NOT a counter or alert reset. Use it only when a camera feed is stuck. Tool refuses upfront if camera is offline.
 - **reboot**: end-to-end ~75s on this install (10s for BI to mark offline + ~65s for the camera to return). The verify window is only 10s, so `{ok: true, verified: false}` in the response is expected and normal — BI accepted the reboot cmd, the dip just happened outside the sampling window. **Do NOT re-fire the cmd on `verified: false`** (that would mean a second hardware power cycle). Poll `bi_list_cameras` until `isOnline` cycles false→true to confirm.

@@ -23,9 +23,20 @@ from bi_mcp.tools import tools_mutations as tm
 
 
 @pytest.fixture(autouse=True)
-def _mutations_on(monkeypatch):
+def _mutations_on(monkeypatch, tmp_path):
+    monkeypatch.setattr("bi_mcp.rename_lock.LOCK_PATH", tmp_path / "rename.lock")
     monkeypatch.setenv("BI_MCP_ALLOW_MUTATIONS", "1")
     monkeypatch.setattr("time.sleep", lambda _s: None)
+
+
+class _FreshSession:
+    """Serves the rename pre-read; post-reads go through ``verify_call``."""
+
+    def __init__(self, stub):
+        self.stub = stub
+
+    def call(self, cmd, **kw):
+        return self.stub.admin_call(cmd, **kw)
 
 
 class _Stub:
@@ -56,7 +67,7 @@ class _Stub:
 
     @contextlib.contextmanager
     def fresh_admin_session(self):
-        yield None
+        yield _FreshSession(self)
 
     def verify_call(self, _fresh, cmd, **kw):
         if isinstance(self.post, Exception):

@@ -453,6 +453,12 @@ def shape_sysconfig(raw: Any) -> dict[str, Any]:
     return _drop_empty(raw)
 
 
+_NO_WRITE_RESULT = (
+    "Blue Iris did not confirm the write (no 'success' in its reply). It may or "
+    "may not have run: check the current state before retrying."
+)
+
+
 def shape_trigger_result(raw: Any) -> dict[str, Any]:
     """Shape the `trigger` response envelope (not the alert that follows).
 
@@ -498,7 +504,7 @@ def shape_profile_set_result(raw: Any, previous_profile: Any = None) -> dict[str
     if not isinstance(raw, dict):
         return {"raw": raw, "ok": False}
     data = raw.get("data") if "data" in raw else raw
-    ok = raw.get("result") != "fail"
+    ok = raw.get("result") == "success"
     out: dict[str, Any] = {"ok": ok}
     if isinstance(data, dict) and "profile" in data:
         out["profile"] = data["profile"]
@@ -506,7 +512,9 @@ def shape_profile_set_result(raw: Any, previous_profile: Any = None) -> dict[str
         out["previous_profile"] = previous_profile
     if not ok:
         reason = (data or {}).get("reason") if isinstance(data, dict) else None
-        out["reason"] = reason or "unknown"
+        out["reason"] = reason or (
+            "unknown" if raw.get("result") == "fail" else _NO_WRITE_RESULT
+        )
     return out
 
 
@@ -618,13 +626,14 @@ def shape_update_record_result(
     """
     if not isinstance(raw, dict):
         return {"raw": raw, "ok": False}
-    ok = raw.get("result") != "fail"
     data = raw.get("data") if "data" in raw else raw
-    out: dict[str, Any] = {"ok": ok}
-    if not ok:
+    out: dict[str, Any] = {"ok": raw.get("result") == "success"}
+    if raw.get("result") == "fail":
         reason = data.get("reason") if isinstance(data, dict) else None
-        out["reason"] = reason or raw.get("result") or "unknown"
+        out["reason"] = reason or "fail"
         return out
+    if not out["ok"]:
+        out["reason"] = _NO_WRITE_RESULT
     if isinstance(data, dict):
         if "memo" in data:
             out["memo"] = data["memo"]
@@ -692,7 +701,7 @@ def shape_camera_set_result(
     """
     if not isinstance(raw, dict):
         return {"raw": raw, "ok": False, "op": op, "camera": camera}
-    write_accepted = raw.get("result") != "fail"
+    write_accepted = raw.get("result") == "success"
     # `ok` reflects BI's write acceptance only. Verification certainty lives
     # entirely in `verified` (and `verify_error_kind` when False). This is
     # deliberate: see docstring above. Codex adversarial review 2026-05-23
@@ -701,11 +710,14 @@ def shape_camera_set_result(
     # disruptive) under transient verify outages.
     ok = write_accepted
     out: dict[str, Any] = {"ok": ok, "op": op, "camera": camera}
-    if not write_accepted:
+    if raw.get("result") == "fail":
         data = raw.get("data") if "data" in raw else raw
         reason = data.get("reason") if isinstance(data, dict) else None
-        out["reason"] = reason or raw.get("result") or "unknown"
+        out["reason"] = reason or "fail"
         return out
+    if not write_accepted:
+        # Keep going: the caller needs `previous` and the verify outcome.
+        out["reason"] = _NO_WRITE_RESULT
     if verified is not None:
         out["verified"] = verified
     if previous is not None:

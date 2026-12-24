@@ -27,7 +27,16 @@ from ..client import (
     bi_authored_reason,
     is_terminal_status_message,
 )
-from ..errors import BiBadRequest, BiError, BiMutationsDisabled, BiVerifyInconclusive
+from ..errors import (
+    BiAdminAuthFailed,
+    BiAuthFailed,
+    BiBadRequest,
+    BiError,
+    BiMutationsDisabled,
+    BiUnreachable,
+    BiVerifyInconclusive,
+)
+from ..rename_lock import RenameSlot, rename_lock
 from ..utils.logging import log_tool_usage
 from .registry import mutations_enabled, register_tool
 from .tools_status import COMMON_SCHEMA
@@ -1018,32 +1027,45 @@ def _tool_update_record(client: BiClients, args: dict) -> Any:
     # Verify-after-write (AGENTS.md Rule 2). Re-read clipstats and confirm
     # the requested changes landed. We deliberately use clipstats (not the
     # update reply) because BI's `update` echo can be partial.
-    post_memo, post_flags = _read_record_state(client, path)
-
-    if "memo" in intent and post_memo != intent["memo"]:
-        raise BiError(
-            f"bi_update_record sent memo={intent['memo']!r} but post-write "
-            f"clipstats shows memo={post_memo!r}. Update did not land."
-        )
-    if "flags_on" in intent or "flags_off" in intent:
-        if not isinstance(post_flags, int):
-            raise BiError(
-                f"bi_update_record verify: post-write clipstats returned no "
-                f"integer flags field (got {post_flags!r}). Cannot confirm "
-                "flag bits changed."
+    # The write was accepted, so nothing below raises: the caller still needs
+    # previous_memo / previous_flags to revert.
+    post_memo: Any = None
+    post_flags: Any = None
+    verify_error_kind: str | None = None
+    problems: list[str] = []
+    try:
+        post_memo, post_flags = _read_record_state(client, path)
+    except BiError as e:
+        if isinstance(e, BiUnreachable):
+            verify_error_kind = "verify_unreachable"
+        elif isinstance(e, BiAuthFailed):
+            verify_error_kind = "verify_auth_blip"
+        else:
+            verify_error_kind = "verify_error"
+        problems.append(f"post-write clipstats read failed: {e}")
+    else:
+        wants_flags = "flags_on" in intent or "flags_off" in intent
+        flags_unreadable = wants_flags and not isinstance(post_flags, int)
+        if flags_unreadable or (post_memo is None and post_flags is None):
+            verify_error_kind = "verify_error"
+            problems.append(
+                f"post-write clipstats was unreadable (memo={post_memo!r}, "
+                f"flags={post_flags!r}), so the change can't be confirmed."
             )
-        for bit in intent.get("flags_on", set()):
-            if not ((post_flags >> bit) & 1):
-                raise BiError(
-                    f"bi_update_record: requested flag bit {1 << bit} ON but "
-                    f"post-write flags={post_flags} has it OFF."
+        else:
+            if "memo" in intent and post_memo != intent["memo"]:
+                problems.append(
+                    f"sent memo={intent['memo']!r} but post-write clipstats "
+                    f"shows memo={post_memo!r}."
                 )
-        for bit in intent.get("flags_off", set()):
-            if (post_flags >> bit) & 1:
-                raise BiError(
-                    f"bi_update_record: requested flag bit {1 << bit} OFF but "
-                    f"post-write flags={post_flags} has it ON."
-                )
+            for key, want_on in (("flags_on", True), ("flags_off", False)):
+                for bit in sorted(intent.get(key, set())):
+                    if bool((post_flags >> bit) & 1) is not want_on:
+                        problems.append(
+                            f"requested flag bit {1 << bit} "
+                            f"{'ON' if want_on else 'OFF'} but post-write "
+                            f"flags={post_flags} has it {'OFF' if want_on else 'ON'}."
+                        )
 
     # Extra safety net: if the caller made NO flag claims AND we didn't
     # auto-preserve flagged, BI's update should not have changed the
@@ -1078,12 +1100,10 @@ def _tool_update_record(client: BiClients, args: dict) -> Any:
             details = ", ".join(
                 f"{name} {b}->{a}" for name, b, a in changed_bits
             )
-            raise BiError(
-                f"bi_update_record verify: caller made no flag claims, but "
-                f"Blue Iris changed named flag bits as a side effect "
-                f"({details}). Refusing to silently lose curation state. "
-                "Re-run with explicit flag args, or pass preserve_flagged=true "
-                "(default) to auto-preserve the flagged bit."
+            problems.append(
+                f"caller made no flag claims, but Blue Iris changed named flag "
+                f"bits as a side effect ({details}). Restore them with explicit "
+                "flag args."
             )
 
     if args.get("raw"):
@@ -1096,6 +1116,10 @@ def _tool_update_record(client: BiClients, args: dict) -> Any:
     # Always surface the verified post-write state, even if BI's `update`
     # echo omitted it. clipstats is authoritative.
     shaped["path"] = path
+    shaped["verified"] = not problems
+    if problems:
+        shaped["verify_error_kind"] = verify_error_kind or "verify_mismatch"
+        shaped["verify_error"] = " ".join(problems)
     if post_memo is not None:
         shaped["memo"] = post_memo
     if isinstance(post_flags, int):
@@ -1476,7 +1500,12 @@ def _verify_stream_dip(
     saw_transition = False
     with client.fresh_admin_session() as fresh:
         while time.monotonic() < deadline:
-            raw = client.verify_call(fresh, "camlist")
+            try:
+                raw = client.verify_call(fresh, "camlist")
+            except BiError:
+                if saw_transition:
+                    break  # the dip is already proven; a later failure can't undo it
+                raise
             if isinstance(raw, list):
                 for cam in raw:
                     if isinstance(cam, dict) and cam.get("optionValue") == camera:
@@ -1519,6 +1548,32 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
             "bi-mcp/.env, or grant admin to BI_USER."
         )
 
+    if op_name == "rename":
+        with rename_lock() as slot:
+            return _set_camera(client, args, camera, op_name, payload, slot)
+    return _set_camera(client, args, camera, op_name, payload, None)
+
+
+def _fresh_camlist(client: BiClients) -> Any:
+    """camlist through a new session. A session that has renamed a camera keeps
+    seeing the old names, which would hide a collision with that rename."""
+    with client.fresh_admin_session() as fresh:
+        try:
+            return fresh.call("camlist")
+        except BiAuthFailed as e:
+            raise BiAdminAuthFailed(str(e)) from e
+
+
+def _set_camera(
+    client: BiClients,
+    args: dict,
+    camera: str,
+    op_name: str,
+    payload: dict[str, Any],
+    rename_slot: RenameSlot | None,
+) -> Any:
+    """Pre-read, write and verify one op. ``rename_slot`` is set for a rename,
+    which runs entirely under ``rename_lock()``."""
     # ----- Pre-read --------------------------------------------------------
     # For ops whose verify channel is camconfig (or where the previous value
     # is one of the camconfig-exposed fields), pre-read camconfig to capture
@@ -1543,7 +1598,11 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
                     pre_read_key = _CAMCONFIG_READ_KEY.get(op_name, op_name)
                     previous = raw_pre.get(pre_read_key)
         elif op_name in _VERIFY_VIA_CAMLIST:
-            raw_pre = client.admin_call("camlist")
+            raw_pre = (
+                _fresh_camlist(client)
+                if op_name == "rename"
+                else client.admin_call("camlist")
+            )
             if op_name == "rename" and not isinstance(raw_pre, list):
                 raise BiBadRequest(
                     "bi_set_camera: camlist reply unreadable, so rename can't be "
@@ -1609,7 +1668,22 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
             f"{camera!r}: {e}"
         ) from e
 
+    # A reset drops and reopens a live stream, so it needs one: on an offline
+    # camera there is nothing to reload and no dip to verify against.
+    if op_name == "reset":
+        pre_online = pre_camlist_row.get("isOnline") if pre_camlist_row else None
+        if not pre_online:
+            raise BiBadRequest(
+                f"bi_set_camera reset on {camera!r} refused: camera is not known "
+                f"to be online (pre-read isOnline={pre_online!r}). Nothing was "
+                "sent. If the camera is disabled, enable it first; if it's "
+                "failing to connect, investigate the connection. If isOnline is "
+                "None, the camera list was unreadable: retry later."
+            )
+
     # ----- Write -----------------------------------------------------------
+    if rename_slot is not None:
+        rename_slot.writing()
     raw = client.admin_call_raw("camconfig", camera=camera, **payload)
     if raw.get("result") == "fail":
         data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
@@ -1727,21 +1801,6 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
             if isinstance(pre_camlist_row, dict) and pre_camlist_row.get("isOnline") is not None
             else None
         )
-        # For `reset`: refuse upfront if the cam isn't streaming. A clean
-        # reset means "drop+reopen the BI→camera connection"; there's
-        # nothing to drop if the cam is already offline, and `_verify_stream_dip`
-        # cannot observe a True→False transition that never existed. Codex
-        # adversarial review (2026-05-22) flagged this as a false-positive
-        # path. Refusing pre-write is cleaner than firing-and-failing-verify.
-        if op_name == "reset" and pre_isOnline is not True:
-            raise BiBadRequest(
-                f"bi_set_camera reset on {camera!r} refused: camera is not "
-                f"currently online (pre-read isOnline={pre_isOnline!r}). "
-                "Reset reloads a live stream — fire it only on a camera "
-                "that is online. If the camera is offline because it's "
-                "disabled, enable it first; if it's failing to connect, "
-                "investigate the connection rather than retrying reset."
-            )
         verify_method = "isOnline_dip"
         try:
             dip_info = _verify_stream_dip(
@@ -1806,6 +1865,10 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
         verified_kwarg = verified_value  # type: ignore[name-defined]
     elif verify_inconclusive is not None or verify_mismatch is not None:
         verified_kwarg = False
+    elif raw.get("result") != "success":
+        # BI never confirmed the write, so the read-back is the only evidence.
+        # `pause` has no expected value to compare against.
+        verified_kwarg = op_name != "pause"
 
     if verify_inconclusive is not None:
         extras["verify_error_kind"] = (
