@@ -203,29 +203,40 @@ def test_garbled_camconfig_is_not_taken_for_missing_permission(name) -> None:
         _tool_get_camera_config(BiClients(read=read, admin=admin), {"short": "cam"})
 
 
-def test_parser_errors_are_never_formatted_into_a_message() -> None:
-    """httpx.HTTPError and ValueError text comes from the reply or its parser.
-    Only the error's type may be used."""
+def test_errors_only_use_approved_values() -> None:
+    """Catches a reply quoted in any error these methods raise, including one
+    no test here triggers. Not approved: r, body, ctype, params, or a caught
+    parser error."""
+    approved = {
+        "self.host", "self.port", "status", "path", "got",
+        "_describe_reply(status, body)", "type(e).__name__", "type(reply).__name__",
+    }  # fmt: skip
     tree = ast.parse(Path(client_mod.__file__).read_text(encoding="utf-8"))
-    checked, bad = 0, []
-    for h in ast.walk(tree):
-        if not isinstance(h, ast.ExceptHandler) or h.type is None:
-            continue
-        if not {"HTTPError", "ValueError"} & set(ast.unparse(h.type).replace(".", " ").split()):
-            continue
-        checked += 1
-        ok = {
-            id(n.args[0])
-            for n in ast.walk(h)
-            if isinstance(n, ast.Call) and ast.unparse(n.func) == "type" and n.args
-        }
-        bad += [
-            n.lineno
-            for n in ast.walk(h)
-            if isinstance(n, ast.Name) and n.id == h.name and id(n) not in ok
-        ]
-    assert checked >= 2
-    assert not bad, f"client.py lines {bad} use the error itself; use type(e).__name__"
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BiClient")
+    methods = {n.name: n for n in cls.body if isinstance(n, ast.FunctionDef)}
+    bad, raises = [], 0
+
+    def scan(node: ast.AST, allowed: set[str]) -> None:
+        nonlocal raises
+        if isinstance(node, ast.ExceptHandler) and node.type is not None:
+            # No reply was read yet, so these two can't quote one.
+            if ast.unparse(node.type) in ("httpx.ConnectError", "httpx.TimeoutException"):
+                allowed = allowed | {"e"}
+        if isinstance(node, ast.Raise) and node.exc is not None:
+            raises += 1
+            for arg in [*node.exc.args, *(k.value for k in node.exc.keywords)]:
+                parts = arg.values if isinstance(arg, ast.JoinedStr) else [arg]
+                for part in parts:
+                    value = part.value if isinstance(part, ast.FormattedValue) else part
+                    if not isinstance(value, ast.Constant) and ast.unparse(value) not in allowed:
+                        bad.append(f"line {node.lineno}: {ast.unparse(value)}")
+        for child in ast.iter_child_nodes(node):
+            scan(child, allowed)
+
+    for name in ("get_bytes", "_get_raw", "_send", "_post"):
+        scan(methods[name], approved)
+    assert raises >= 11
+    assert bad == []
 
 
 @pytest.mark.parametrize(
@@ -238,3 +249,14 @@ def test_bad_reply_never_reads_as_a_blue_iris_reason(status, body) -> None:
     with pytest.raises(BiError) as e:
         _client(_reply(status, body))._post({"cmd": "camconfig"})
     assert [f for f in REASONS if f in str(e.value).lower()] == []
+
+
+def test_image_empty_after_relogin(monkeypatch) -> None:
+    c = _client(_reply(302, b""), _reply(302, b""))
+    c.session = TOKEN
+    monkeypatch.setattr(c, "_relogin", lambda _stale: TOKEN)
+    with pytest.raises(BiError) as e:
+        c.get_bytes("/image/cam")
+    _assert_message(
+        e.value, "Blue Iris returned an empty body (HTTP 302) on /image/cam after re-login"
+    )
