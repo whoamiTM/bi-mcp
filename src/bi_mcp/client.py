@@ -612,6 +612,12 @@ def _classify_fail(resp: dict[str, Any], body: dict[str, Any] | None = None) -> 
     return None
 
 
+def _describe_reply(status: int, ctype: str, body: bytes) -> str:
+    """A reply for an error message, without its text: that can hold the
+    session token, and error messages end up in transcripts and logs."""
+    return f"HTTP {status} ({ctype or 'no content type'}, {len(body)} bytes)"
+
+
 class BiClient:
     def __init__(
         self,
@@ -816,12 +822,14 @@ class BiClient:
         if status in (401, 403):
             # Survived a fresh login, so it's not an expired session.
             raise BiBadRequest(
-                f"Blue Iris returned HTTP {status} on {path} after re-login: {body[:200]!r}",
+                f"Blue Iris returned {_describe_reply(status, ctype, body)} on {path} after re-login",
                 hint="Blue Iris denied access with a fresh session. The BI user likely "
                 "lacks permission for this camera or resource (Settings > Users).",
             )
         if status >= 400:
-            raise BiBadRequest(f"Blue Iris returned HTTP {status} on {path}: {body[:200]!r}")
+            raise BiBadRequest(
+                f"Blue Iris returned {_describe_reply(status, ctype, body)} on {path}"
+            )
         if not body:
             raise BiError(
                 f"Blue Iris returned an empty body (HTTP {status}) on {path} after re-login",
@@ -856,19 +864,22 @@ class BiClient:
         except httpx.HTTPError as e:
             raise BiUnreachable(f"HTTP error talking to Blue Iris: {e}") from e
 
+        got = _describe_reply(r.status_code, r.headers.get("content-type", ""), r.content)
         if r.status_code >= 500:
-            raise BiError(f"Blue Iris returned HTTP {r.status_code}: {r.text[:200]}")
+            raise BiError(f"Blue Iris returned {got}")
         if r.status_code == 404:
             raise BiNotFound(f"Blue Iris HTTP 404 on /json — is the web server enabled?")
         if r.status_code >= 400:
-            raise BiBadRequest(f"Blue Iris returned HTTP {r.status_code}: {r.text[:200]}")
+            raise BiBadRequest(f"Blue Iris returned {got}")
 
         try:
             reply = r.json()
         except ValueError as e:  # bad JSON, or bytes that aren't UTF-8
-            raise BiError(f"Blue Iris returned non-JSON: {r.text[:200]}") from e
+            raise BiError(f"Blue Iris returned non-JSON: {got}: {e}") from e
         if not isinstance(reply, dict):
-            raise BiError(f"Blue Iris returned an unexpected reply: {r.text[:200]}")
+            raise BiError(
+                f"Blue Iris returned an unexpected reply: {got}, JSON {type(reply).__name__}"
+            )
         return reply
 
     def __enter__(self) -> "BiClient":
