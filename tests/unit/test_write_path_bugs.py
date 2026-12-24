@@ -337,6 +337,6 @@ def test_verify_logins_share_the_cooldown(rejecting) -> None:
 def test_malformed_replies_are_bi_errors(monkeypatch, content) -> None:
     """Anything else escapes the verify handlers and loses the revert data."""
     client = BiClient(host="t", port=81, user="u", password="p")
-    monkeypatch.setattr(client._http, "post", lambda *a, **k: httpx.Response(200, content=content))
+    monkeypatch.setattr(client._http, "request", lambda *a, **k: httpx.Response(200, content=content))
     with pytest.raises(BiError):
         client._post({"cmd": "clipstats"})

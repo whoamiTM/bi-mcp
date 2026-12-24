@@ -7,17 +7,21 @@ Fakes only; nothing here talks to Blue Iris.
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import json
 import socket
 import threading
 import traceback
+from pathlib import Path
 
 import httpx
 import pytest
 
-from bi_mcp.client import BiClient
+from bi_mcp import client as client_mod
+from bi_mcp.client import BiClient, BiClients
 from bi_mcp.errors import BiBadRequest, BiError, BiNotFound, BiUnreachable
+from bi_mcp.tools.tools_cameras import _tool_get_camera_config
 
 TOKEN = "f00dfacef00dfacef00dfacef00dface"
 
@@ -44,27 +48,20 @@ def _assert_message(exc: BaseException, expected: str) -> None:
     assert TOKEN not in "".join(traceback.format_exception(exc))
 
 
-def _decode_error(body: bytes) -> str:
-    with pytest.raises(ValueError) as e:
-        json.loads(body)
-    return str(e.value)
-
-
 @pytest.mark.parametrize(
-    "body",
+    ("body", "error"),
     [
-        b'{"session":"%s", oops' % TOKEN.encode(),
-        b'{"session":"%s","n":"\xe9"}' % TOKEN.encode(),
+        (b'{"session":"%s", oops' % TOKEN.encode(), "JSONDecodeError"),
+        (b'{"session":"%s","n":"\xe9"}' % TOKEN.encode(), "UnicodeDecodeError"),
     ],
     ids=["bad-json", "not-utf8"],
 )
-def test_unparseable_reply(body) -> None:
+def test_unparseable_reply(body, error) -> None:
     with pytest.raises(BiError) as e:
         _client(_reply(200, body, "text/html"))._post({"cmd": "login"})
     _assert_message(
         e.value,
-        f"Blue Iris returned non-JSON: HTTP 200 (text/html, {len(body)} bytes): "
-        f"{_decode_error(body)}",
+        f"Blue Iris returned non-JSON: HTTP 200 (text/html, {len(body)} bytes): {error}",
     )
 
 
@@ -171,3 +168,42 @@ def test_reply_that_is_not_valid_http(reply, path) -> None:
         with contextlib.closing(c), pytest.raises(BiUnreachable) as e:
             c._post({"cmd": "login"}) if path == "json" else c.get_bytes("/image/cam")
     _assert_message(e.value, "HTTP error talking to Blue Iris: RemoteProtocolError")
+
+
+@pytest.mark.parametrize(
+    "name", [b"Caf\xe9", b"a\x01b", b"a\\qb"], ids=["not-utf8", "control-char", "bad-escape"]
+)
+def test_garbled_camconfig_is_not_taken_for_missing_permission(name) -> None:
+    """The decoder's wording ("Invalid control character") matched the "invalid"
+    that sends bi_get_camera_config to its shallow fallback."""
+    admin = _client(_reply(200, b'{"result":"success","data":{"name":"%s"}}' % name))
+    read = _client(_reply(200, b'{"result":"success","data":[{"optionValue":"cam"}]}'))
+    for c in (admin, read):
+        c.session, c.login_data = TOKEN, {"admin": c is admin}
+    with pytest.raises(BiError, match="returned non-JSON"):
+        _tool_get_camera_config(BiClients(read=read, admin=admin), {"short": "cam"})
+
+
+def test_parser_errors_are_never_formatted_into_a_message() -> None:
+    """httpx.HTTPError and ValueError text comes from the reply or its parser.
+    Only the error's type may be used."""
+    tree = ast.parse(Path(client_mod.__file__).read_text(encoding="utf-8"))
+    checked, bad = 0, []
+    for h in ast.walk(tree):
+        if not isinstance(h, ast.ExceptHandler) or h.type is None:
+            continue
+        if not {"HTTPError", "ValueError"} & set(ast.unparse(h.type).replace(".", " ").split()):
+            continue
+        checked += 1
+        ok = {
+            id(n.args[0])
+            for n in ast.walk(h)
+            if isinstance(n, ast.Call) and ast.unparse(n.func) == "type" and n.args
+        }
+        bad += [
+            n.lineno
+            for n in ast.walk(h)
+            if isinstance(n, ast.Name) and n.id == h.name and id(n) not in ok
+        ]
+    assert checked >= 2
+    assert not bad, f"client.py lines {bad} use the error itself; use type(e).__name__"

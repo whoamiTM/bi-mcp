@@ -839,15 +839,7 @@ class BiClient:
         return body, ctype
 
     def _get_raw(self, path: str, params: dict[str, Any]) -> tuple[bytes, str, int]:
-        try:
-            r = self._http.get(path, params=params)
-        except httpx.ConnectError as e:
-            raise BiUnreachable(f"Cannot connect to Blue Iris at {self.host}:{self.port}: {e}") from e
-        except httpx.TimeoutException as e:
-            raise BiUnreachable(f"Blue Iris at {self.host}:{self.port} timed out: {e}") from e
-        except httpx.HTTPError as e:
-            # Not {e}, nor chained: a protocol error quotes the reply (session token).
-            raise BiUnreachable(f"HTTP error talking to Blue Iris: {type(e).__name__}") from None
+        r = self._send("GET", path, params=params)
         return r.content, r.headers.get("content-type", ""), r.status_code
 
     def close(self) -> None:
@@ -855,17 +847,20 @@ class BiClient:
 
     # ----- internals ---------------------------------------------------
 
-    def _post(self, body: dict[str, Any]) -> dict[str, Any]:
+    def _send(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         try:
-            r = self._http.post("/json", json=body)
+            return self._http.request(method, path, **kwargs)
         except httpx.ConnectError as e:
             raise BiUnreachable(f"Cannot connect to Blue Iris at {self.host}:{self.port}: {e}") from e
         except httpx.TimeoutException as e:
             raise BiUnreachable(f"Blue Iris at {self.host}:{self.port} timed out: {e}") from e
         except httpx.HTTPError as e:
-            # Not {e}, nor chained: a protocol error quotes the reply (session token).
+            # Type only, not chained: a protocol error quotes the reply, which
+            # can hold the session token.
             raise BiUnreachable(f"HTTP error talking to Blue Iris: {type(e).__name__}") from None
 
+    def _post(self, body: dict[str, Any]) -> dict[str, Any]:
+        r = self._send("POST", "/json", json=body)
         got = _describe_reply(r.status_code, r.headers.get("content-type", ""), r.content)
         if r.status_code >= 500:
             raise BiError(f"Blue Iris returned {got}")
@@ -877,7 +872,9 @@ class BiClient:
         try:
             reply = r.json()
         except ValueError as e:  # bad JSON, or bytes that aren't UTF-8
-            raise BiError(f"Blue Iris returned non-JSON: {got}: {e}") from e
+            # Type only: the parser's wording ("Invalid control character") would
+            # match the tools' checks on Blue Iris's own failure reasons.
+            raise BiError(f"Blue Iris returned non-JSON: {got}: {type(e).__name__}") from None
         if not isinstance(reply, dict):
             raise BiError(
                 f"Blue Iris returned an unexpected reply: {got}, JSON {type(reply).__name__}"
