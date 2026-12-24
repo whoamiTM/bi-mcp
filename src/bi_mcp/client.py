@@ -822,6 +822,10 @@ class BiClient:
         log.debug("Call cmd=%s", cmd)
         resp = self._call_with_auth_retry(cmd, body)
 
+        if resp.get("result", "success") != "success":
+            # Not "fail" either, so its data can't be trusted.
+            raise BiError(f"Blue Iris did not report success for cmd={cmd}.")
+
         # Most cmds return result:"success" + data. A few return data inline.
         if "data" in resp:
             return resp["data"]

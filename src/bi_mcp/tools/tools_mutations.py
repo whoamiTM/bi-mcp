@@ -21,6 +21,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import re
+import time
 from typing import Any, Iterator
 
 import jsonschema
@@ -53,6 +54,14 @@ def _require_mutations() -> None:
         raise BiMutationsDisabled(
             "Mutating tools require BI_MCP_ALLOW_MUTATIONS=1 in bi-mcp/.env"
         )
+
+
+def _lock_number(value: Any) -> int | None:
+    """`lock` as a number: `status` sends it as text, `camconfig` as an integer.
+    None for anything else, so 1.8 or true is unreadable instead of 1."""
+    if isinstance(value, str) and re.fullmatch(r"[0-9]+", value):
+        return int(value)
+    return value if _is_int(value) else None
 
 
 # In the description of every tool that can hand back previous values.
@@ -358,7 +367,11 @@ def _profile_from_text(text: str, names: list[Any]) -> int:
     key = text.strip().casefold()
     readings = {n for n in range(-1, 8) if key == str(n)}
     if key:
-        readings |= {i for i, name in enumerate(names) if str(name).strip().casefold() == key}
+        readings |= {
+            i
+            for i, name in enumerate(names)
+            if isinstance(name, str) and name.strip().casefold() == key
+        }
     if len(readings) != 1:
         raise BiBadRequest(
             f"'profile' {text!r} must mean exactly one profile, but could mean "
@@ -419,13 +432,7 @@ def _tool_set_profile(client: BiClients, args: dict) -> Any:
         pre = fresh.call("status")
     pre = pre if isinstance(pre, dict) else {}
     previous_profile = pre.get("profile")
-    # `lock` comes back as either an int or a string from BI (depends on
-    # the cmd path). Normalize to int for comparison.
-    pre_lock_raw = pre.get("lock")
-    try:
-        previous_lock = int(pre_lock_raw) if pre_lock_raw is not None else None
-    except (TypeError, ValueError):
-        previous_lock = None
+    previous_lock = _lock_number(pre.get("lock"))
     if not _is_int(previous_profile) or previous_lock is None:
         raise BiError(
             "bi_set_profile refused: the current profile and lock could not be "
@@ -475,11 +482,7 @@ def _tool_set_profile(client: BiClients, args: dict) -> Any:
         verify_error = f"{type(e).__name__}: {e}"
     else:
         actual_profile = post.get("profile") if isinstance(post, dict) else None
-        actual_lock_raw = post.get("lock") if isinstance(post, dict) else None
-        try:
-            actual_lock = int(actual_lock_raw) if actual_lock_raw is not None else None
-        except (TypeError, ValueError):
-            actual_lock = None
+        actual_lock = _lock_number(post.get("lock") if isinstance(post, dict) else None)
         if not _is_int(actual_profile) or actual_lock is None:
             actual_profile = None
             verified = False
@@ -1028,7 +1031,10 @@ def _record_problems(
                 f"requested flag bit {bit} {'OFF' if on else 'ON'} but post-write "
                 f"flags={flags} has it {'ON' if on else 'OFF'}."
             )
-        elif bit in names and (preserve_flagged or names[bit] != "flagged"):
+        # Only a memo write clears `flagged`, so the opt-out covers only that.
+        elif bit in names and (
+            preserve_flagged or "memo" not in payload or names[bit] != "flagged"
+        ):
             side_effects.append(f"{names[bit]} {not on}->{on}")
     if side_effects:
         problems.append(
@@ -1479,8 +1485,6 @@ def _verify_camconfig(
     that staleness without mutating the shared admin singleton — see
     ``BiClients.fresh_admin_client``.
     """
-    import time
-
     delays = (0.0, 1.0, 2.0)  # ~3s total — enough for in-session staleness to clear
     last_post: dict[str, Any] | None = None
     last_value: Any = None
@@ -1495,11 +1499,7 @@ def _verify_camconfig(
             last_post = post
             if op_name == "profile_lock":
                 actual_profile = post.get("profile")
-                actual_lock_raw = post.get("lock")
-                try:
-                    actual_lock = int(actual_lock_raw) if actual_lock_raw is not None else None
-                except (TypeError, ValueError):
-                    actual_lock = None
+                actual_lock = _lock_number(post.get("lock"))
                 last_value = {"profile": actual_profile, "lock": actual_lock}
             else:
                 read_key = _CAMCONFIG_READ_KEY.get(op_name, op_name)
@@ -1525,8 +1525,6 @@ def _verify_camlist(
     same-session camlist staleness observed for `enable`
     writes — see ``BiClients.fresh_admin_client`` and the semantics memory.
     """
-    import time
-
     target_field = {
         "hide": "hidden",
         "manrec": "isManRec",
@@ -1586,8 +1584,6 @@ def _verify_stream_dip(
     treats that as ``verified=False`` (write accepted, effect unproven) and
     downgrades ``ok`` accordingly — see the dispatcher's reboot branch.
     """
-    import time
-
     budget_s = 10.0
     interval_s = 1.5
     deadline = time.monotonic() + budget_s
@@ -1649,10 +1645,11 @@ def _find_camera(camlist: Any, camera: str, tool: str = "bi_set_camera") -> dict
             "name, so the change could hit the wrong one. Nothing was sent. "
             "Rename one in the Blue Iris UI."
         )
-    if "group" in rows[0]:
+    # Every camera has a true/false isOnline; no group does.
+    if "group" in rows[0] or not isinstance(rows[0].get("isOnline"), bool):
         raise BiBadRequest(
-            f"{tool} on {camera!r} refused: that is a camera group. Nothing "
-            "was sent. Pass a single camera."
+            f"{tool} on {camera!r} refused: that is a camera group, or its entry "
+            "could not be read. Nothing was sent. Pass a single camera."
         )
     return rows[0]
 
@@ -1665,15 +1662,23 @@ def _usable(op_name: str, value: Any) -> bool:
     return _is_int(value) if op_name == "pause" else isinstance(value, bool)
 
 
-def _pause_problem(code: int, before: int, after: int) -> str | None:
+# Seconds each additive pause code adds (manual § *camconfig*).
+_PAUSE_SECONDS = {
+    1: 30, 2: 300, 3: 1800, 4: 3600, 5: 7200, 6: 10800, 7: 18000, 8: 36000, 9: 86400, 10: 900,
+}  # fmt: skip
+
+
+def _pause_problem(code: int, before: int, after: int, elapsed: float) -> str | None:
     """Why the read-back doesn't confirm a pause, or None if it does. It counts
-    down in seconds: 0 is not paused, -1 is indefinite."""
+    down in seconds: 0 is not paused, -1 is indefinite. `elapsed` is the time
+    since `before` was read; 5 s more or less is allowed for rounding."""
     if code == 0:
         landed = after == 0
     elif code == -1:
         landed = after < 0
     else:  # adds time
-        landed = after > max(before, 0)
+        want = max(before, 0) + _PAUSE_SECONDS[code]
+        landed = after > 0 and want - elapsed - 5 <= after <= want + 5
     if landed:
         return None
     return (
@@ -1713,6 +1718,7 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
     pre_camconfig: dict[str, Any] | None = None
     pre_override: dict[str, Any] = {"profile": None, "lock": None}
     pre_camlist_row: dict[str, Any] | None = None
+    read_at = time.monotonic()
     try:
         with _fresh_admin(client) as fresh:
             pre_camlist_row = _find_camera(fresh.call("camlist"), camera)
@@ -1724,11 +1730,7 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
         if op_name in _VERIFY_VIA_CAMCONFIG:
             if isinstance(raw_pre, dict):
                 pre_camconfig = raw_pre
-                pre_lock_raw = raw_pre.get("lock")
-                try:
-                    pre_lock = int(pre_lock_raw) if pre_lock_raw is not None else None
-                except (TypeError, ValueError):
-                    pre_lock = None
+                pre_lock = _lock_number(raw_pre.get("lock"))
                 pre_override = {"profile": raw_pre.get("profile"), "lock": pre_lock}
                 if op_name == "profile_lock":
                     previous = pre_override
@@ -1849,7 +1851,9 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
                     )
             elif op_name == "pause":
                 # Seconds remaining, not the code sent, so compare direction.
-                verify_mismatch = _pause_problem(payload["pause"], previous, new_value)
+                verify_mismatch = _pause_problem(
+                    payload["pause"], previous, new_value, time.monotonic() - read_at
+                )
                 extras["pause_seconds_remaining"] = new_value
                 extras["pause_additive_note"] = (
                     "BI pause codes 1..10 are additive — calling the same code "

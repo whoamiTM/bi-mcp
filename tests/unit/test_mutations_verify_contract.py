@@ -50,7 +50,7 @@ class _Stub:
         if self.admin_call_exc is not None:
             raise self.admin_call_exc
         if cmd == "camlist" and not isinstance(self.pre, list):
-            return [{"optionValue": n} for n in ("X", "SecCam_1")]
+            return [{"optionValue": n, "isOnline": True} for n in ("X", "SecCam_1")]
         return self.pre
 
     def admin_call_raw(self, cmd, **kw):
@@ -194,7 +194,7 @@ def test_set_camera_camconfig_mismatch_reported_not_raised(args, pre, post) -> N
 
 
 def test_set_camera_camlist_mismatch_reported_not_raised() -> None:
-    row = {"optionValue": "X", "optionDisplay": "Old", "hidden": False, "isManRec": False}
+    row = {"optionValue": "X", "isOnline": True, "optionDisplay": "Old", "hidden": False, "isManRec": False}
     st = _Stub(pre=[row], post=[row])
     out = tm._tool_set_camera(st, {"camera": "X", "hide": True})
     assert out["ok"] is True

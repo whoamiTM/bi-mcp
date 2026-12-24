@@ -731,8 +731,8 @@ RETRY = "Retry once Blue Iris is responsive."
          "bi_set_camera on 'X' refused: more than one camera has that name, so the change "
          "could hit the wrong one. Nothing was sent. Rename one in the Blue Iris UI."),
         (CAM, {"camera": "X", "hide": True}, {"camlist": [{"optionValue": "X", "group": []}]},
-         "bi_set_camera on 'X' refused: that is a camera group. Nothing was sent. Pass a "
-         "single camera."),
+         "bi_set_camera on 'X' refused: that is a camera group, or its entry could not be "
+         "read. Nothing was sent. Pass a single camera."),
         (CAM, {"camera": "X", "audio": True}, {"camconfig": {}},
          "bi_set_camera op='audio' on 'X' refused: the current value could not be read, so "
          f"the change could not be undone. Nothing was sent. {RETRY}"),
@@ -798,13 +798,15 @@ def test_lost_reply_messages(monkeypatch, landed) -> None:
     after = (
         "The read-back shows the change."
         if landed
-        else "sent profile=2 but post-write status shows profile=1."
+        else "sent profile=2 but post-write status shows profile=1. The change may have been "
+        "blocked by a schedule hold (lock=0) or refused by Blue Iris. Previous profile was 1."
     )
     with pytest.raises(BiError) as e:
         PROFILE(_clients(server, monkeypatch), {"profile": 2, "raw": True})
-    assert str(e.value).startswith(
+    assert str(e.value) == (
         "bi_set_profile: the write was sent, but its reply was lost (Blue Iris returned "
-        f"HTTP 503 (0 bytes)). {after}"
+        f"HTTP 503 (0 bytes)). {after} Check the current state before retrying. Previous "
+        "values: profile=1, lock=0."
     )
 
 
@@ -1029,8 +1031,8 @@ def test_boolean_profile_is_refused_by_the_tool_itself(monkeypatch) -> None:
          "verify the short name."),
         (_camlist() * 2, "on 'X' refused: more than one camera has that name, so the change "
          "could hit the wrong one. Nothing was sent. Rename one in the Blue Iris UI."),
-        ([{"optionValue": "X", "group": []}], "on 'X' refused: that is a camera group. "
-         "Nothing was sent. Pass a single camera."),
+        ([{"optionValue": "X", "group": []}], "on 'X' refused: that is a camera group, or its entry could not be "
+         "read. Nothing was sent. Pass a single camera."),
     ],
     ids=["unreadable", "missing", "shared-name", "group"],
 )  # fmt: skip
@@ -1302,3 +1304,88 @@ def test_profile_text_message(names, asked, could) -> None:
         "was sent. Use a name no other profile shares, or the number as an integer. "
         f"Available: {names!r}"
     )
+
+
+# --- Codex review -------------------------------------------------------------
+
+@pytest.mark.parametrize("op", ALL_OPS, ids=lambda o: next(iter(o)))
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"optionValue": "X", "xsize": 2, "ysize": 2, "rects": []},
+        {**_camlist()[0], "isOnline": None},
+        {**_camlist()[0], "isOnline": "true"},
+    ],
+    ids=["group-without-its-key", "no-online-state", "text-online-state"],
+)
+def test_a_row_must_look_like_a_camera(monkeypatch, op, row) -> None:
+    """Live, every camera has a true/false isOnline and no group does."""
+    server = _Server({**_state(), "camlist": [row]})
+    with pytest.raises(BiBadRequest, match="Nothing was sent"):
+        CAM(_clients(server, monkeypatch), {"camera": "X", **op})
+    assert server.writes == []
+
+
+def test_a_null_profile_name_is_not_the_text_none() -> None:
+    with pytest.raises(BiBadRequest, match="could mean none"):
+        tm._profile_from_text("None", ["Off", "Day", None, 5])
+    assert tm._profile_from_text("5", ["Off", "Day", None, 5]) == 5
+
+
+@pytest.mark.parametrize(("tool", "args"), WRITES)
+def test_a_read_without_success_authorizes_nothing(monkeypatch, tool, args) -> None:
+    server = _Server(_state())
+
+    def handler(request):
+        reply = server(request)
+        return httpx.Response(200, json={**json.loads(reply.content), "result": "error"})
+
+    with pytest.raises(BiError, match="did not report success"):
+        tool(_clients(handler, monkeypatch), args)
+    assert server.writes == []
+
+
+def test_unclear_read_message(monkeypatch) -> None:
+    c = _clients(_Server({}, lambda _b: {"result": "error", "data": 1}), monkeypatch).read
+    with pytest.raises(BiError) as e:
+        c.call("alertlist")
+    assert str(e.value) == "Blue Iris did not report success for cmd=alertlist."
+    assert [f for f in tm._UPDATE_ACCESS_DENIED_FRAGMENTS if f in str(e.value)] == []
+
+
+@pytest.mark.parametrize("lock", [1.8, True, "1.0", " 1", "x", None, []])
+def test_lock_is_a_plain_number_or_nothing(lock) -> None:
+    assert tm._lock_number(lock) is None
+
+
+@pytest.mark.parametrize(("lock", "want"), [("0", 0), ("2", 2), (0, 0), (1, 1)])
+def test_lock_as_blue_iris_sends_it(lock, want) -> None:
+    assert tm._lock_number(lock) == want
+
+
+@pytest.mark.parametrize("after", [{"protected": True}, {"archive": True}])
+def test_opt_out_covers_memo_writes_only(monkeypatch, after) -> None:
+    """Blue Iris clears flagged on a memo write; anywhere else it is a loss."""
+    server = _Server({"clipstats": {"memo": "old", "flags": FLAGGED}})
+    bit = PROTECTED if "protected" in after else ARCHIVE
+    _then(server, clipstats={"memo": "old", "flags": bit})
+    out = RECORD(
+        _clients(server, monkeypatch), {"path": "@1", "preserve_flagged": False, **after}
+    )
+    assert out["verified"] is False
+    assert "flagged True->False" in out["verify_error"]
+
+
+@pytest.mark.parametrize(
+    ("code", "seconds"),
+    [(1, 30), (2, 300), (3, 1800), (4, 3600), (5, 7200), (6, 10800), (7, 18000),
+     (8, 36000), (9, 86400), (10, 900)],
+)  # fmt: skip
+def test_pause_length_is_checked(code, seconds) -> None:
+    for before in (0, 600):
+        want = before + seconds
+        assert tm._pause_problem(code, before, want, 0) is None
+        assert tm._pause_problem(code, before, want - 23, 20) is None  # counted down
+        assert tm._pause_problem(code, before, want - 23, 0) is not None
+        assert tm._pause_problem(code, before, want + 60, 0) is not None
+        assert tm._pause_problem(code, before, 1, 0) is not None

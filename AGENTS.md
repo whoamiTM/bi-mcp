@@ -303,6 +303,10 @@ shared by two cameras (case ignored), or a group.
 value. If the reply is lost they raise "It may have run": check for the alert,
 the PTZ position or the queued export before sending again.
 
+Blue Iris has no "only if unchanged" write, so nothing here can rule out someone
+else (the UI, another client) changing the same camera, record or profile list
+between the check and the write. Don't run two writes to one target at once.
+
 Every write tool refuses an argument it doesn't know or of the wrong type
 (`profile=true`, a misspelled `protect=true`), with nothing sent, from the MCP
 server and the command line alike.
@@ -487,7 +491,7 @@ Two opt-outs:
 The verify step compares the whole record: the memo and all four named bits must
 be the old values plus what you asked for. Anything else that changed comes back
 as `verified: false` with the side effect named. Only `flagged` under
-`preserve_flagged=false` is exempt. A change made by someone else (or by Blue
+`preserve_flagged=false` is exempt, and only on a memo write. A change made by someone else (or by Blue
 Iris's AI) between the two reads shows up the same way.
 
 `verified` is always present. Once BI accepted the write, a failed verify read
@@ -502,7 +506,7 @@ reply was lost is reported the same way, with `ok: false`.
 - **output**: the BI reply echoes the *pre-write* value, not the new one. The tool re-reads `bi_get_camera_config` to verify — do not interpret the raw reply value as the post-write state.
 - **audio**: toggling audio restarts the camera's stream (~1-2s reconnect lag). Don't follow immediately with a state-sensitive read.
 - **profile+lock**: setting `profile=-1` on an *enabled* camera is silently coerced to 0 (scheduled) by BI. Only works as "hold at -1" on a *disabled* camera. Verify the post-write value rather than assuming the requested profile landed.
-- **pause**: verified against the seconds left before and after; adding time to an indefinite pause counts as landed only if the read-back is a number of seconds. If it still shows indefinite, it comes back `verified: false`. Pause codes are *additive* (bitmask). Probe with `bi_get_camera_config` to see the current `pause` value before setting, or you may clear a pause set by a different caller.
+- **pause**: verified against the seconds left before, plus the time added, minus the time passed (5 s slack). Adding time to an indefinite pause counts as landed only if the read-back is about the time added. If it still shows indefinite, it comes back `verified: false`. Pause codes are *additive* (bitmask). Probe with `bi_get_camera_config` to see the current `pause` value before setting, or you may clear a pause set by a different caller.
 - **reset**: this is a *stream reload*, NOT a counter or alert reset. Use it only when a camera feed is stuck. Tool refuses upfront if camera is offline.
 - **reboot**: end-to-end ~75s on this install (10s for BI to mark offline + ~65s for the camera to return). The verify window is only 10s, so `{ok: true, verified: false}` in the response is expected and normal — BI accepted the reboot cmd, the dip just happened outside the sampling window. **Do NOT re-fire the cmd on `verified: false`** (that would mean a second hardware power cycle). Poll `bi_list_cameras` until `isOnline` cycles false→true to confirm.
 - **All ops require admin**: `bi_set_camera` always routes through the admin client. `BI_ADMIN_USER` and `BI_ADMIN_PASS` must be set.
