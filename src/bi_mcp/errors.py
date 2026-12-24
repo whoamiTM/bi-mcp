@@ -31,8 +31,11 @@ class BiError(Exception):
     kind: str = "bi_error"
     hint: str = "Blue Iris reported an error. Check the BI status window for details."
 
-    def __init__(self, message: str, hint: str | None = None):
+    def __init__(self, message: str, hint: str | None = None, *, reply_lost: bool = False):
         super().__init__(message)
+        # The request went out but no usable reply came back, so a write may
+        # or may not have run. False when Blue Iris answered or was never reached.
+        self.reply_lost = reply_lost
         if hint is not None:
             self.hint = hint
 

@@ -554,17 +554,22 @@ def shape_export_result(raw: Any) -> dict[str, Any]:
         under ``data``.
       * **failure** — ``{result: "fail", data: {reason: "..."}}``.
 
-    We surface ``ok`` plus either ``item`` (single) or ``items`` (list).
+    ``ok`` needs ``result: "success"``. We surface ``ok`` plus either ``item`` (single) or ``items`` (list).
     """
     if not isinstance(raw, dict):
         return {"raw": raw, "ok": False}
-    ok = raw.get("result") != "fail"
-    out: dict[str, Any] = {"ok": ok}
+    out: dict[str, Any] = {"ok": raw.get("result") == "success"}
     data = raw.get("data") if "data" in raw else raw
-    if not ok:
+    if raw.get("result") == "fail":
         reason = data.get("reason") if isinstance(data, dict) else None
-        out["reason"] = reason or raw.get("result") or "unknown"
+        out["reason"] = reason or "fail"
         return out
+    if not out["ok"]:
+        # Keep the item: a job that was queued anyway is found by its path.
+        out["reason"] = (
+            "Blue Iris did not confirm this (no 'success' in its reply). Check "
+            "mode='list' before exporting again."
+        )
     if isinstance(data, list):
         out["items"] = [_shape_export_item(it) for it in data if isinstance(it, dict)]
         return out

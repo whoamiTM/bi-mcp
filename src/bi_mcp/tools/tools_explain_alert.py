@@ -732,7 +732,7 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
         )
         if not isinstance(listed, list):
             raise BiError(
-                f"alertlist for {camera} returned an unexpected payload: {listed!r}"
+                f"alertlist for {camera} returned an unexpected payload: {type(listed).__name__}, not a list"
             )
         # Match the caller's path OR clipstats' reply path: for a still
         # clipstats accepts '@<digits>' and replies '@<digits>.jpg', but for

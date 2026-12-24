@@ -722,6 +722,9 @@ class BiClient:
     def _call_with_auth_retry(self, cmd: str, body: dict[str, Any]) -> dict[str, Any]:
         """POST a cmd body; on an auth-class fail, re-login and retry once.
 
+        Returns the reply without its session token: Blue Iris puts one in
+        every reply, and what tools return or quote ends up in transcripts.
+
         Non-auth failures (bad camera name, cmd-specific permission denial,
         ...) raise ``BiError`` immediately — a re-login round-trip cannot fix
         them. A post-retry failure raises ``BiAuthFailed`` when the second
@@ -730,6 +733,7 @@ class BiClient:
         """
         resp = self._post(body)
         if resp.get("result") != "fail":
+            resp.pop("session", None)
             return resp
         verdict = _classify_fail(resp, body)
         if verdict is None and _is_mutating_body(cmd, body):
@@ -746,6 +750,7 @@ class BiClient:
             if _classify_fail(resp, body) is True:
                 raise BiAuthFailed(f"Blue Iris cmd={cmd} failed after re-login: {reason}")
             raise BiError(f"Blue Iris cmd={cmd} failed: {reason}")
+        resp.pop("session", None)
         return resp
 
     def _relogin(self, stale: str | None) -> str | None:
@@ -783,6 +788,11 @@ class BiClient:
                     self._handshake()
                 except BiAuthFailed as e:
                     self._login_rejected["last"] = (time.monotonic(), str(e))
+                    raise
+                except BiError as e:
+                    # The login's reply was lost, not the caller's command: that
+                    # wasn't sent, or was refused for its session.
+                    e.reply_lost = False
                     raise
                 self._login_rejected.clear()
             return self.session
@@ -857,17 +867,21 @@ class BiClient:
         except httpx.ConnectError as e:
             raise BiUnreachable(f"Cannot connect to Blue Iris at {self.host}:{self.port}: {e}") from e
         except httpx.TimeoutException as e:
-            raise BiUnreachable(f"Blue Iris at {self.host}:{self.port} timed out: {e}") from e
+            raise BiUnreachable(
+                f"Blue Iris at {self.host}:{self.port} timed out: {e}", reply_lost=True
+            ) from e
         except httpx.HTTPError as e:
             # Type only, not chained: a protocol error quotes the reply, which
             # can hold the session token.
-            raise BiUnreachable(f"HTTP error talking to Blue Iris: {type(e).__name__}") from None
+            raise BiUnreachable(
+                f"HTTP error talking to Blue Iris: {type(e).__name__}", reply_lost=True
+            ) from None
 
     def _post(self, body: dict[str, Any]) -> dict[str, Any]:
         r = self._send("POST", "/json", json=body)
         got = _describe_reply(r.status_code, r.content)
         if r.status_code >= 500:
-            raise BiError(f"Blue Iris returned {got}")
+            raise BiError(f"Blue Iris returned {got}", reply_lost=True)
         if r.status_code == 404:
             raise BiNotFound(f"Blue Iris HTTP 404 on /json — is the web server enabled?")
         if r.status_code >= 400:
@@ -878,10 +892,13 @@ class BiClient:
         except ValueError as e:  # bad JSON, or bytes that aren't UTF-8
             # Type only: the parser's wording ("Invalid control character") would
             # match the tools' checks on Blue Iris's own failure reasons.
-            raise BiError(f"Blue Iris returned non-JSON: {got}: {type(e).__name__}") from None
+            raise BiError(
+                f"Blue Iris returned non-JSON: {got}: {type(e).__name__}", reply_lost=True
+            ) from None
         if not isinstance(reply, dict):
             raise BiError(
-                f"Blue Iris returned an unexpected reply: {got}, JSON {type(reply).__name__}"
+                f"Blue Iris returned an unexpected reply: {got}, JSON {type(reply).__name__}",
+                reply_lost=True,
             )
         return reply
 
@@ -1176,6 +1193,9 @@ def from_env() -> BiClients:
     explicit_admin: BiClient | None = None
     if admin_user and admin_pass:
         explicit_admin = BiClient(host=host, port=port, user=admin_user, password=admin_pass)
+        if (admin_user.casefold(), admin_pass) == (read.user.casefold(), read._password):
+            # One account: don't send Blue Iris the same wrong password twice.
+            explicit_admin._login_rejected = read._login_rejected
     # Else: no explicit admin. BI is NOT contacted here — the `BI_USER as
     # admin` fallback is resolved lazily by `BiClients.admin` on first use.
 

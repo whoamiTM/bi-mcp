@@ -49,6 +49,33 @@ def _require_mutations() -> None:
         )
 
 
+def _send_write(send: Any, cmd: str, **payload: Any) -> tuple[dict[str, Any], str | None]:
+    """Send a write. Returns ``(reply, None)``, or ``({}, why)`` if the reply
+    was lost: the write may have run, so the caller must still verify it and
+    hand back the previous values. A refused or unsent write raises."""
+    try:
+        return send(cmd, **payload), None
+    except BiError as e:
+        if not e.reply_lost:
+            raise
+        return {}, str(e)
+
+
+def _raw_reply(tool: str, raw: Any, lost: str | None, problem: str | None, previous: str) -> Any:
+    """The ``raw=true`` result of a write. A raw reply has nowhere to carry a
+    lost reply or a failed verify, so those raise, with the previous values."""
+    if lost is None and problem is None:
+        return raw
+    if lost is None:
+        what = f"Blue Iris replied to the write, but it could not be verified: {problem}"
+    else:
+        after = problem or "The read-back shows the change."
+        what = f"the write was sent, but its reply was lost ({lost}). {after}"
+    raise BiError(
+        f"{tool}: {what} Check the current state before retrying. Previous values: {previous}."
+    )
+
+
 def _pick_clipcreate_client(client: BiClients):
     """Return the BiClient whose user has the `clipcreate` capability.
 
@@ -353,7 +380,7 @@ def _tool_set_profile(client: BiClients, args: dict) -> Any:
             "could neither be verified nor reverted. Nothing was sent."
         )
 
-    raw = client.admin_call_raw("status", profile=profile_num)
+    raw, lost = _send_write(client.admin_call_raw, "status", profile=profile_num)
 
     # MANDATORY post-write verify, via a fresh admin session + verify_call
     # (the verify-after-write pattern shared with bi_set_camera). Once the
@@ -413,8 +440,13 @@ def _tool_set_profile(client: BiClients, args: dict) -> Any:
             verified = True
 
     if args.get("raw"):
-        return raw
+        return _raw_reply(
+            "bi_set_profile", raw, lost, verify_error,
+            f"profile={previous_profile}, lock={previous_lock}",
+        )  # fmt: skip
     shaped = shapers.shape_profile_set_result(raw, previous_profile=previous_profile)
+    if lost:
+        shaped["reason"] = f"{lost}. {shaped['reason']}"
     # Surface the post-write state. `previous_profile`, `previous_lock` and
     # `lock` are included so the agent can revert either axis cleanly.
     shaped["profile"] = actual_profile
@@ -923,8 +955,7 @@ def _tool_update_record(client: BiClients, args: dict) -> Any:
     # its current value whenever:
     #
     #   * the caller is changing memo,
-    #   * the caller did NOT pass any flag args,
-    #   * the pre-read returned an integer flags field, and
+    #   * the caller did NOT pass any flag args, and
     #   * `preserve_flagged` is not explicitly false.
     #
     # We pin ONLY the `flagged` bit (not all four) because that is the
@@ -947,12 +978,22 @@ def _tool_update_record(client: BiClients, args: dict) -> Any:
             )
     else:
         preserve_flagged = True
+    needed = []
+    if "memo" in payload and not isinstance(previous_memo, str):
+        needed.append("memo")
+    if ("flags" in payload or preserve_flagged) and not isinstance(previous_flags, int):
+        needed.append("flags")
+    if needed:
+        raise BiError(
+            f"bi_update_record on {path!r} refused: clipstats gave no usable "
+            f"{' or '.join(needed)}, so the change could not be undone. Nothing "
+            "was sent. Retry once Blue Iris is responsive."
+        )
     flagged_was_preserved = False
     if (
         preserve_flagged
         and "memo" in payload
         and "flags" not in payload
-        and isinstance(previous_flags, int)
     ):
         flagged_bit = _FLAG_BITS["flagged"]
         was_flagged_on = bool(previous_flags & flagged_bit)
@@ -970,7 +1011,7 @@ def _tool_update_record(client: BiClients, args: dict) -> Any:
     # to need on 5.9.9.71). The manual doesn't mark `update` as admin-only,
     # so optimistically attempt the lighter-privilege path first.
     try:
-        raw = client.call_raw("update", **payload)
+        raw, lost = _send_write(client.call_raw, "update", **payload)
     except BiError as e:
         # Narrow to text BI actually authored before matching — the SAME
         # anchoring the not-a-clip remap (`_read_record_state`) and the
@@ -1018,7 +1059,7 @@ def _tool_update_record(client: BiClients, args: dict) -> Any:
                     "BI_ADMIN_PASS) and retry — the `update` cmd is gated on a "
                     "permission the read user lacks."
                 ) from e
-            raw = client.admin_call_raw("update", **payload)
+            raw, lost = _send_write(client.admin_call_raw, "update", **payload)
         else:
             raise
 
@@ -1117,19 +1158,17 @@ def _tool_update_record(client: BiClients, args: dict) -> Any:
             )
 
     if args.get("raw"):
-        if problems:
-            # A raw reply has nowhere to carry the verify outcome.
-            raise BiError(
-                "bi_update_record: Blue Iris replied to the write, but it could "
-                f"not be verified: {' '.join(problems)} Previous values: "
-                f"memo={previous_memo!r}, flags={previous_flags!r}."
-            )
-        return raw
+        return _raw_reply(
+            "bi_update_record", raw, lost, " ".join(problems) or None,
+            f"memo={previous_memo!r}, flags={previous_flags!r}",
+        )  # fmt: skip
     shaped = shapers.shape_update_record_result(
         raw,
         previous_memo=previous_memo,
         previous_flags=previous_flags,
     )
+    if lost:
+        shaped["reason"] = f"{lost}. {shaped['reason']}"
     # Always surface the verified post-write state, even if BI's `update`
     # echo omitted it. clipstats is authoritative.
     shaped["path"] = path
@@ -1541,6 +1580,44 @@ def _verify_stream_dip(
     return {"observed_offline_transition": saw_transition, "samples": samples}
 
 
+def _find_camera(camlist: Any, camera: str) -> dict[str, Any]:
+    """The camera's row in a camlist reply; raises if it isn't there."""
+    if not isinstance(camlist, list):
+        raise BiBadRequest(
+            f"bi_set_camera on {camera!r} refused: the camera list could not be "
+            "read. Nothing was sent.",
+            hint="Retry once Blue Iris is responsive.",
+        )
+    for cam in camlist:
+        if isinstance(cam, dict) and cam.get("optionValue") == camera:
+            return cam
+    raise BiBadRequest(
+        f"bi_set_camera: camera {camera!r} not found in camlist. Nothing was "
+        "sent. Use bi_list_cameras to verify the short name."
+    )
+
+
+def _pause_problem(code: int, before: int, after: int) -> str | None:
+    """Why the read-back doesn't confirm a pause, or None if it does. It counts
+    down in seconds: 0 is not paused, below 0 is indefinite."""
+    if code == 0:
+        landed = after == 0
+    elif after == 0:
+        landed = False
+    elif before == 0:
+        landed = True
+    elif code == -1:
+        landed = after < 0 or after > before
+    else:  # adds time to a running pause
+        landed = after > before
+    if landed:
+        return None
+    return (
+        f"pause={code} was sent but the camera shows pause={after} (before: "
+        f"{before}). Codes 1..10 add time, so check it before sending again."
+    )
+
+
 @log_tool_usage("bi_set_camera")
 def _tool_set_camera(client: BiClients, args: dict) -> Any:
     _require_mutations()
@@ -1585,37 +1662,12 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
                 else:
                     pre_read_key = _CAMCONFIG_READ_KEY.get(op_name, op_name)
                     previous = raw_pre.get(pre_read_key)
-        elif op_name in _VERIFY_VIA_CAMLIST:
-            raw_pre = client.admin_call("camlist")
-            if isinstance(raw_pre, list):
-                for cam in raw_pre:
-                    if isinstance(cam, dict) and cam.get("optionValue") == camera:
-                        pre_camlist_row = cam
-                        target_field = {
-                            "hide": "hidden",
-                            "manrec": "isManRec",
-                        }[op_name]
-                        previous = cam.get(target_field)
-                        break
-                if pre_camlist_row is None:
-                    raise BiBadRequest(
-                        f"bi_set_camera: camera {camera!r} not found in camlist. "
-                        "Use bi_list_cameras to verify the short name."
-                    )
         else:
-            # reset / reboot — no meaningful "previous" value to capture for
-            # revert (you can't un-reset). Pre-read camlist anyway so we know
-            # the cam exists and is reachable.
-            raw_pre = client.admin_call("camlist")
-            if isinstance(raw_pre, list):
-                for cam in raw_pre:
-                    if isinstance(cam, dict) and cam.get("optionValue") == camera:
-                        pre_camlist_row = cam
-                        break
-                if pre_camlist_row is None:
-                    raise BiBadRequest(
-                        f"bi_set_camera: camera {camera!r} not found in camlist."
-                    )
+            # hide / manrec keep their old value here. reset / reboot have none
+            # (you can't un-reset), but the camera must still be there.
+            pre_camlist_row = _find_camera(client.admin_call("camlist"), camera)
+            if op_name in _VERIFY_VIA_CAMLIST:
+                previous = pre_camlist_row.get({"hide": "hidden", "manrec": "isManRec"}[op_name])
     except BiError as e:
         # Typed subclasses (BiBadRequest, BiUnreachable, BiAdminAuthFailed,
         # BiNotFound, ...) carry their own recovery hint — propagate as-is.
@@ -1627,27 +1679,33 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
             f"{camera!r}: {e}"
         ) from e
 
+    # Nothing below may run without a value to go back to.
+    readable = previous
+    if op_name == "profile_lock":
+        readable = previous and previous["profile"]
+    elif op_name == "pause" and (isinstance(previous, bool) or not isinstance(previous, int)):
+        readable = None  # the check after the write compares numbers
+    if op_name not in _VERIFY_VIA_STREAM_DIP and readable is None:
+        raise BiError(
+            f"bi_set_camera op={op_name!r} on {camera!r} refused: the current "
+            "value could not be read, so the change could not be undone. Nothing "
+            "was sent. Retry once Blue Iris is responsive."
+        )
+
     # A reset drops and reopens a live stream, so it needs one: on an offline
     # camera there is nothing to reload and no dip to verify against.
     if op_name == "reset":
-        pre_online = pre_camlist_row.get("isOnline") if pre_camlist_row else None
+        pre_online = pre_camlist_row.get("isOnline")
         if not pre_online:
             raise BiBadRequest(
                 f"bi_set_camera reset on {camera!r} refused: camera is not known "
                 f"to be online (pre-read isOnline={pre_online!r}). Nothing was "
                 "sent. If the camera is disabled, enable it first; if it's "
-                "failing to connect, investigate the connection. If isOnline is "
-                "None, the camera list was unreadable: retry later."
+                "failing to connect, investigate the connection."
             )
 
     # ----- Write -----------------------------------------------------------
-    raw = client.admin_call_raw("camconfig", camera=camera, **payload)
-    if raw.get("result") == "fail":
-        data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
-        reason = data.get("reason") or "unknown"
-        raise BiError(
-            f"bi_set_camera op={op_name!r} on {camera!r} failed: {reason}"
-        )
+    raw, lost = _send_write(client.admin_call_raw, "camconfig", camera=camera, **payload)
 
     # ----- Verify-after-write ---------------------------------------------
     # Verify-side auth/connectivity blips MUST NOT roll back to a hard
@@ -1711,11 +1769,13 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
                         f"shows lock={got_lock!r}."
                     )
             elif op_name == "pause":
-                # pause write reply echoes seconds remaining; post-read camconfig
-                # shows the same. The relationship between the input code and the
-                # output seconds is BI-internal, so we don't enforce equality.
-                # We do flag the additive-pause behavior in the response so the
-                # caller knows what landed.
+                # Seconds remaining, not the code sent, so compare direction.
+                if isinstance(new_value, int) and not isinstance(new_value, bool):
+                    verify_mismatch = _pause_problem(payload["pause"], previous, new_value)
+                else:
+                    verify_inconclusive = BiError(
+                        f"the camera's pause could not be read back (got {new_value!r})."
+                    )
                 extras["pause_seconds_remaining"] = new_value
                 extras["pause_additive_note"] = (
                     "BI pause codes 1..10 are additive — calling the same code "
@@ -1808,7 +1868,11 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
             )
 
     if args.get("raw"):
-        return raw
+        # A reboot whose dip wasn't seen is normal, so it isn't a problem here.
+        problem = str(verify_inconclusive) if verify_inconclusive else verify_mismatch
+        if lost and not problem and op_name == "reboot" and not verified_value:
+            problem = "No stream drop was seen, so it is unknown whether the reboot ran."
+        return _raw_reply("bi_set_camera", raw, lost, problem, f"previous={previous!r}")
 
     # `verified` is meaningful for stream-dip ops always, and for the other
     # ops only when verify was inconclusive (verify-side auth blip). When
@@ -1822,8 +1886,7 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
         verified_kwarg = False
     elif raw.get("result") != "success":
         # BI never confirmed the write, so the read-back is the only evidence.
-        # `pause` has no expected value to compare against.
-        verified_kwarg = op_name != "pause"
+        verified_kwarg = True
 
     if verify_inconclusive is not None:
         extras["verify_error_kind"] = (
@@ -1836,7 +1899,7 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
         extras["verify_error_kind"] = "verify_mismatch"
         extras["verify_error"] = verify_mismatch
 
-    return shapers.shape_camera_set_result(
+    shaped = shapers.shape_camera_set_result(
         raw,
         op=op_name,
         camera=camera,
@@ -1846,6 +1909,9 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
         verified=verified_kwarg,
         extras=extras,
     )
+    if lost:
+        shaped["reason"] = f"{lost}. {shaped['reason']}"
+    return shaped
 
 
 # ---------------------------------------------------------------------------

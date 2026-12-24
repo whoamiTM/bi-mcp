@@ -1,0 +1,524 @@
+"""Write bugs found by the 2026-12-23 review that predate it, and the session
+token in replies. Each test fails on 7373dfb.
+
+Fakes only; nothing here talks to Blue Iris.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import time
+
+import httpx
+import pytest
+
+from bi_mcp import shapers
+from bi_mcp.client import BiClient, BiClients, from_env
+from bi_mcp.errors import BiAuthFailed, BiBadRequest, BiError, BiUnreachable
+from bi_mcp.tools import tools_explain_alert as ex
+from bi_mcp.tools import tools_mutations as tm
+from bi_mcp.tools.tools_alert_image import _tool_get_alert_image
+
+TOKEN = "f00dfacef00dfacef00dfacef00dface"
+_real_sleep = time.sleep
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch):
+    monkeypatch.setenv("BI_MCP_ALLOW_MUTATIONS", "1")
+    monkeypatch.setattr("time.sleep", lambda _s: _real_sleep(0.001))
+
+
+class _Server:
+    """Answers through the real client, so what the client does to a reply or
+    an error counts too. `state` answers reads by cmd; `on_write` answers a
+    write and may change `state`."""
+
+    READS = {"camconfig": {"camera"}, "status": set(), "clipstats": {"path"}, "camlist": set()}
+
+    def __init__(self, state: dict, on_write=None) -> None:
+        self.state = state
+        self.on_write = on_write or (lambda _body: {"result": "success"})
+        self.writes: list[dict] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        fields = set(body) - {"cmd", "session"}
+        if body["cmd"] in self.READS and fields <= self.READS[body["cmd"]]:
+            reply = {"result": "success", "data": self.state[body["cmd"]]}
+        else:
+            self.writes.append(body)
+            reply = self.on_write(body)
+        if isinstance(reply, httpx.Response):
+            return reply
+        return httpx.Response(200, json={"session": TOKEN, **reply})
+
+
+def _clients(server, monkeypatch) -> BiClients:
+    def client() -> BiClient:
+        c = BiClient("h", 81, "u", "p")
+        c._http = httpx.Client(base_url="http://h:81", transport=httpx.MockTransport(server))
+        c.session, c.login_data = TOKEN, {"admin": True, "profiles": []}
+        return c
+
+    pair = BiClients(read=client(), admin=None)
+
+    @contextlib.contextmanager
+    def fresh():
+        yield client()
+
+    monkeypatch.setattr(pair, "fresh_admin_session", fresh)
+    return pair
+
+
+CAMCONFIG = {
+    "enabled": True, "audio": False, "output": False, "pause": 0, "profile": -1, "lock": 0,
+}  # fmt: skip
+
+
+def _camlist(online=True):
+    return [{"optionValue": "X", "hidden": False, "isManRec": False, "isOnline": online}]
+
+
+# --- session token ----------------------------------------------------------
+
+WRITES = [
+    pytest.param(tm._tool_set_camera, {"camera": "X", "audio": True}, id="set_camera"),
+    pytest.param(tm._tool_set_profile, {"profile": 2}, id="set_profile"),
+    pytest.param(tm._tool_update_record, {"path": "@1", "memo": "new"}, id="update_record"),
+]
+
+
+def _state() -> dict:
+    return {
+        "camconfig": dict(CAMCONFIG),
+        "camlist": _camlist(),
+        "status": {"profile": 1, "lock": "0"},
+        "clipstats": {"memo": "old", "flags": 2},
+    }
+
+
+def _land(server: _Server, body: dict) -> None:
+    """Apply a write, as Blue Iris would."""
+    fields = {k: v for k, v in body.items() if k not in ("cmd", "session", "camera", "path", "mask")}
+    server.state[{"update": "clipstats"}.get(body["cmd"], body["cmd"])].update(fields)
+
+
+@pytest.mark.parametrize(("tool", "args"), WRITES)
+def test_raw_reply_has_no_session_token(monkeypatch, tool, args) -> None:
+    server = _Server(_state())
+    server.on_write = lambda body: _land(server, body) or {"result": "success"}
+    out = tool(_clients(server, monkeypatch), {**args, "raw": True})
+    assert out == {"result": "success"}
+
+
+def test_replies_lose_the_token_in_call_and_call_raw(monkeypatch) -> None:
+    c = _clients(_Server({}, lambda _b: {"result": "success"}), monkeypatch).read
+    assert c.call("alertlist") == {"result": "success"}
+    assert c.call_raw("trigger", camera="X") == {"result": "success"}
+    assert c.session == TOKEN
+
+
+def test_only_the_token_is_dropped_and_also_after_a_relogin(monkeypatch) -> None:
+    replies = [
+        {"result": "fail", "data": {"reason": "Invalid session"}},
+        {"result": "success", "path": "@9"},
+    ]
+    c = _clients(_Server({}, lambda _b: replies.pop(0)), monkeypatch).read
+    monkeypatch.setattr(c, "_relogin", lambda _stale: TOKEN)
+    assert c.call_raw("alertlist") == {"result": "success", "path": "@9"}
+    assert replies == []
+
+
+def test_alert_image_error_does_not_print_the_reply(monkeypatch) -> None:
+    clients = _clients(_Server({}, lambda _b: {"result": "success", "x": "reply text"}), monkeypatch)
+    with pytest.raises(BiError, match="unexpected payload") as e:
+        _tool_get_alert_image(clients, {"camera": "X"})
+    assert TOKEN not in str(e.value)
+    assert "reply text" not in str(e.value)
+
+
+def test_explain_alert_error_does_not_print_the_reply(monkeypatch) -> None:
+    state = {"clipstats": {"camera": "X", "date": 1766000000, "path": "@1"}, "camlist": _camlist()}
+    clients = _clients(_Server(state, lambda _b: {"result": "success", "x": "reply text"}), monkeypatch)
+    with pytest.raises(BiError, match="unexpected payload") as e:
+        ex._tool_explain_alert_chain(clients, {"path": "@1", "camera": "X"})
+    assert TOKEN not in str(e.value)
+    assert "reply text" not in str(e.value)
+
+
+# --- (1) no write without a readable target ----------------------------------
+
+@pytest.mark.parametrize("op", [{"hide": True}, {"manrec": True}, {"reset": True}, {"reboot": True}])
+@pytest.mark.parametrize(
+    "camlist", [None, {"bad": 1}, [], [{"optionValue": "other"}]],
+    ids=["none", "dict", "empty", "other-camera"],
+)
+def test_camera_not_in_a_readable_list_is_refused(monkeypatch, op, camlist) -> None:
+    server = _Server({"camlist": camlist})
+    with pytest.raises(BiBadRequest, match="Nothing was sent"):
+        tm._tool_set_camera(_clients(server, monkeypatch), {"camera": "X", **op})
+    assert server.writes == []
+
+
+@pytest.mark.parametrize(
+    "op",
+    [{"enable": False}, {"audio": True}, {"output": True}, {"pause": 1}, {"profile": 2}],
+    ids=lambda o: next(iter(o)),
+)
+@pytest.mark.parametrize("camconfig", [None, [], {}], ids=["none", "list", "no-fields"])
+def test_unreadable_camera_config_is_refused(monkeypatch, op, camconfig) -> None:
+    server = _Server({"camconfig": camconfig})
+    with pytest.raises(BiError, match="Nothing was sent"):
+        tm._tool_set_camera(_clients(server, monkeypatch), {"camera": "X", **op})
+    assert server.writes == []
+
+
+@pytest.mark.parametrize("before", ["30", True, None])
+def test_pause_that_is_not_a_number_is_refused(monkeypatch, before) -> None:
+    server = _Server({"camconfig": {**CAMCONFIG, "pause": before}})
+    with pytest.raises(BiError, match="Nothing was sent"):
+        tm._tool_set_camera(_clients(server, monkeypatch), {"camera": "X", "pause": 1})
+    assert server.writes == []
+
+
+@pytest.mark.parametrize("op", [{"hide": True}, {"manrec": True}])
+def test_row_without_the_old_value_is_refused(monkeypatch, op) -> None:
+    server = _Server({"camlist": [{"optionValue": "X"}]})
+    with pytest.raises(BiError, match="Nothing was sent"):
+        tm._tool_set_camera(_clients(server, monkeypatch), {"camera": "X", **op})
+    assert server.writes == []
+
+
+# --- (2) raw=true does not hide a change that didn't land ---------------------
+
+PREVIOUS = {
+    "set_camera": "previous=False",
+    "set_profile": "profile=1, lock=0",
+    "update_record": "memo='old', flags=2",
+}
+
+
+@pytest.mark.parametrize(("tool", "args"), WRITES)
+def test_raw_raises_when_the_change_did_not_land(monkeypatch, request, tool, args) -> None:
+    server = _Server(_state())
+    with pytest.raises(BiError) as e:
+        tool(_clients(server, monkeypatch), {**args, "raw": True})
+    assert PREVIOUS[request.node.callspec.id] in str(e.value)
+    assert len(server.writes) == 1
+
+
+@pytest.fixture
+def short_dip_window(monkeypatch):
+    clock = iter(range(0, 1000, 4))
+    monkeypatch.setattr("time.monotonic", lambda: next(clock))
+
+
+@pytest.mark.usefixtures("short_dip_window")
+def test_raw_reboot_is_not_an_error_when_the_dip_is_missed(monkeypatch) -> None:
+    """The normal case: it goes offline after the check has ended. An error
+    would invite a second power cycle."""
+    server = _Server({"camlist": _camlist()})
+    out = tm._tool_set_camera(
+        _clients(server, monkeypatch), {"camera": "X", "reboot": True, "raw": True}
+    )
+    assert out == {"result": "success"}
+
+
+@pytest.mark.usefixtures("short_dip_window")
+def test_raw_reset_raises_when_the_dip_is_missed(monkeypatch) -> None:
+    server = _Server({"camlist": _camlist()})
+    with pytest.raises(BiError, match="no isOnline"):
+        tm._tool_set_camera(
+            _clients(server, monkeypatch), {"camera": "X", "reset": True, "raw": True}
+        )
+
+
+@pytest.mark.usefixtures("short_dip_window")
+def test_raw_reboot_with_a_lost_reply_is_not_called_confirmed(monkeypatch) -> None:
+    server = _Server({"camlist": _camlist()}, lambda _b: httpx.Response(503))
+    with pytest.raises(BiError, match="unknown whether the reboot ran"):
+        tm._tool_set_camera(
+            _clients(server, monkeypatch), {"camera": "X", "reboot": True, "raw": True}
+        )
+
+
+# --- (3) bi_update_record needs the old values --------------------------------
+
+@pytest.mark.parametrize(
+    ("clipstats", "args"),
+    [
+        ([], {"memo": "new"}),
+        ({"flags": 2}, {"memo": "new"}),
+        ({"memo": "old"}, {"memo": "new"}),
+        ({"memo": "old"}, {"flagged": True}),
+        ({"flags": 2}, {"memo": "new", "preserve_flagged": False}),
+        ({"memo": "old"}, {"flagged": True, "preserve_flagged": False}),
+        ({"memo": 5, "flags": 2}, {"memo": "new"}),
+        ({"memo": "old", "flags": "2"}, {"flagged": True}),
+    ],
+    ids=[
+        "unreadable", "no-memo", "no-flags-to-preserve", "no-flags", "no-memo-opt-out",
+        "no-flags-opt-out", "memo-not-text", "flags-not-a-number",
+    ],
+)
+def test_update_without_the_old_value_is_refused(monkeypatch, clipstats, args) -> None:
+    server = _Server({"clipstats": clipstats})
+    with pytest.raises(BiError, match="Nothing was sent"):
+        tm._tool_update_record(_clients(server, monkeypatch), {"path": "@1", **args})
+    assert server.writes == []
+
+
+def test_a_blank_memo_is_a_readable_old_value(monkeypatch) -> None:
+    server = _Server({"clipstats": {"memo": "", "flags": 0}})
+    server.on_write = lambda body: _land(server, body) or {"result": "success"}
+    out = tm._tool_update_record(_clients(server, monkeypatch), {"path": "@1", "memo": "new"})
+    assert out["verified"] is True
+    assert out["previous_memo"] == ""
+
+
+# --- (4) a lost reply keeps the old values ------------------------------------
+
+def _timeout(_body):
+    raise httpx.ReadTimeout("timed out")
+
+
+def _reset(_body):
+    raise httpx.ReadError("reset")
+
+
+LOST = {
+    "garbled": lambda _b: httpx.Response(200, content=b"\xff{"),
+    "not-an-object": lambda _b: httpx.Response(200, content=b"[]"),
+    "503": lambda _b: httpx.Response(503),
+    "timeout": _timeout,
+    "connection-lost": _reset,
+}
+
+
+WHY = dict(
+    zip(LOST.values(), ["non-JSON", "JSON list", "HTTP 503", "timed out", "ReadError"], strict=True)
+)
+
+
+@pytest.mark.parametrize("raw", [False, True], ids=["shaped", "raw"])
+@pytest.mark.parametrize("landed", [True, False], ids=["landed", "not-landed"])
+@pytest.mark.parametrize("lost", LOST.values(), ids=LOST.keys())
+@pytest.mark.parametrize(("tool", "args"), WRITES)
+def test_lost_reply_keeps_the_old_values(monkeypatch, request, tool, args, lost, landed, raw) -> None:
+    server = _Server(_state())
+
+    def on_write(body):
+        if landed:
+            _land(server, body)
+        return lost(body)
+
+    server.on_write = on_write
+    clients = _clients(server, monkeypatch)
+    previous = PREVIOUS[request.node.callspec.id.split("-")[0]]
+    if raw:  # there is no reply to return
+        with pytest.raises(BiError) as e:
+            tool(clients, {**args, "raw": True})
+        assert previous in str(e.value)
+        assert WHY[lost] in str(e.value)
+        assert ("shows the change" in str(e.value)) is landed
+    else:
+        out = tool(clients, args)
+        assert out["ok"] is False
+        assert out["verified"] is landed
+        assert "before retrying" in out["reason"]
+        assert WHY[lost] in out["reason"]
+        if tool is tm._tool_set_camera:
+            assert out["previous"] is False
+        elif tool is tm._tool_set_profile:
+            assert (out["previous_profile"], out["previous_lock"]) == (1, 0)
+        else:
+            assert (out["previous_memo"], out["previous_flags"]) == ("old", 2)
+    assert len(server.writes) == 1, "a write whose reply was lost must not be re-sent"
+
+
+@pytest.mark.parametrize("write_lost", [True, False], ids=["reply-lost", "accepted"])
+@pytest.mark.parametrize("raw", [False, True], ids=["shaped", "raw"])
+@pytest.mark.parametrize(("tool", "args"), WRITES)
+def test_old_values_survive_a_failed_verify_read(
+    monkeypatch, request, tool, args, raw, write_lost
+) -> None:
+    server = _Server(_state())
+    answer = server.__call__
+
+    def handler(req):
+        if server.writes:  # everything after the write fails
+            return httpx.Response(503)
+        reply = answer(req)
+        return httpx.Response(503) if server.writes and write_lost else reply
+
+    clients = _clients(handler, monkeypatch)
+    if raw:
+        with pytest.raises(BiError) as e:
+            tool(clients, {**args, "raw": True})
+        assert PREVIOUS[request.node.callspec.id.split("-")[0]] in str(e.value)
+    else:
+        out = tool(clients, args)
+        assert out["ok"] is not write_lost
+        assert out["verified"] is False
+        assert out["verify_error_kind"] == "verify_error"
+        assert out.get("previous", out.get("previous_profile", out.get("previous_memo"))) in (
+            False, 1, "old",
+        )  # fmt: skip
+    assert len(server.writes) == 1
+
+
+def test_admin_retry_of_update_keeps_the_old_values_when_its_reply_is_lost(monkeypatch) -> None:
+    replies = [{"result": "fail", "data": {"reason": "Access denied"}}, httpx.Response(503)]
+    server = _Server(_state(), lambda _b: replies.pop(0))
+    out = tm._tool_update_record(_clients(server, monkeypatch), {"path": "@1", "memo": "new"})
+    assert replies == []
+    assert (out["ok"], out["verified"]) == (False, False)
+    assert (out["previous_memo"], out["previous_flags"]) == ("old", 2)
+
+
+@pytest.mark.parametrize("status", [400, 404])
+@pytest.mark.parametrize(("tool", "args"), WRITES)
+def test_write_refused_over_http_still_raises(monkeypatch, tool, args, status) -> None:
+    server = _Server(_state(), lambda _b: httpx.Response(status))
+    with pytest.raises(BiError, match=f"HTTP {status}"):
+        tool(_clients(server, monkeypatch), args)
+
+
+def test_failed_first_login_is_not_a_lost_write(monkeypatch) -> None:
+    c = _clients(_Server({}, _timeout), monkeypatch).read
+    c.session = None
+    with pytest.raises(BiUnreachable) as e:
+        tm._send_write(c.call_raw, "update", path="@1")
+    assert e.value.reply_lost is False
+
+
+@pytest.mark.parametrize(("tool", "args"), WRITES)
+def test_rejected_write_still_raises(monkeypatch, tool, args) -> None:
+    server = _Server(_state(), lambda _b: {"result": "fail", "data": {"reason": "Bad value"}})
+    with pytest.raises(BiError, match="Bad value"):
+        tool(_clients(server, monkeypatch), args)
+
+
+@pytest.mark.parametrize(("tool", "args"), WRITES)
+def test_write_that_never_left_still_raises(monkeypatch, tool, args) -> None:
+    def refuse(_body):
+        raise httpx.ConnectError("refused")
+
+    with pytest.raises(BiUnreachable, match="Cannot connect"):
+        tool(_clients(_Server(_state(), refuse), monkeypatch), args)
+
+
+def test_failed_relogin_is_not_a_lost_write(monkeypatch) -> None:
+    """Blue Iris refused the write for its session, so it didn't run."""
+
+    def on_write(body):
+        if body["cmd"] == "login":
+            raise httpx.ReadTimeout("timed out")
+        return {"result": "fail", "data": {"reason": "Invalid session"}}
+
+    with pytest.raises(BiUnreachable, match="timed out"):
+        tm._tool_set_camera(
+            _clients(_Server(_state(), on_write), monkeypatch), {"camera": "X", "audio": True}
+        )
+
+
+# --- (5) pause says when it did not land --------------------------------------
+
+@pytest.mark.parametrize(
+    ("code", "before", "after", "lands"),
+    [
+        (1, 0, 30, True),
+        (1, 0, 0, False),
+        (1, 600, 627, True),
+        (1, 600, 597, False),
+        (0, 600, 0, True),
+        (0, 600, 597, False),
+        (-1, 0, -1, True),
+        (-1, 0, 0, False),
+        (-1, 600, 597, False),
+        (-1, 600, -1, True),
+        (-1, -1, -1, True),
+        (2, -1, -1, False),
+        (-1, 600, 99999, True),
+        (1, 0, None, None),
+        (1, 0, True, None),
+    ],
+)
+def test_pause_is_checked(monkeypatch, code, before, after, lands) -> None:
+    server = _Server({"camconfig": {**CAMCONFIG, "pause": before}})
+
+    def on_write(_body):
+        server.state["camconfig"]["pause"] = after
+        return {"result": "success"}
+
+    server.on_write = on_write
+    out = tm._tool_set_camera(_clients(server, monkeypatch), {"camera": "X", "pause": code})
+    assert out["ok"] is True
+    assert out["previous"] == before
+    if lands:
+        assert "verified" not in out
+    else:  # None: the read-back is unusable
+        assert out["verified"] is False
+        assert out["verify_error_kind"] == ("verify_error" if lands is None else "verify_mismatch")
+
+
+def test_pause_that_landed_without_a_success_is_verified(monkeypatch) -> None:
+    server = _Server({"camconfig": dict(CAMCONFIG)})
+    server.on_write = lambda _b: server.state["camconfig"].update(pause=30) or {}
+    out = tm._tool_set_camera(_clients(server, monkeypatch), {"camera": "X", "pause": 1})
+    assert (out["ok"], out["verified"]) == (False, True)
+
+
+# --- (6) export needs a success -----------------------------------------------
+
+@pytest.mark.parametrize(
+    "reply",
+    [{"data": {"path": "@1"}}, {"data": [{"path": "@1"}]}, {"path": "@1"}],
+    ids=["item", "list", "inline"],
+)
+@pytest.mark.parametrize("extra", [{}, {"result": "queued"}], ids=["no-result", "odd-result"])
+def test_export_without_success_is_not_ok(reply, extra) -> None:
+    out = shapers.shape_export_result({**extra, **reply})
+    assert out["ok"] is False
+    assert "mode='list' before exporting again" in out["reason"]
+    # Kept: a queued job's path is needed to look it up.
+    assert out.get("item") == {"path": "@1"} or out.get("items") == [{"path": "@1"}]
+
+
+# --- (7) one account, one wrong password --------------------------------------
+
+def _from_env(monkeypatch, admin_user, admin_pass) -> tuple[BiClients, list]:
+    for k, v in {
+        "BI_HOST": "h", "BI_PORT": "81", "BI_USER": "Same", "BI_PASS": "p",
+        "BI_ADMIN_USER": admin_user, "BI_ADMIN_PASS": admin_pass,
+    }.items():  # fmt: skip
+        monkeypatch.setenv(k, v)
+    sent = []
+
+    def post(_self, body):
+        if "response" in body:
+            sent.append(body["response"])
+            return {"result": "fail", "data": {"reason": "bad password"}}
+        return {"result": "fail", "session": "tok"}
+
+    monkeypatch.setattr(BiClient, "_post", post)
+    return from_env(), sent
+
+
+@pytest.mark.parametrize(
+    ("admin_user", "admin_pass", "attempts"),
+    [("Same", "p", 1), ("same", "p", 1), ("Same", "other", 2), ("admin", "p", 2)],
+    ids=["same-account", "same-but-case", "other-password", "other-user"],
+)
+@pytest.mark.parametrize("first", ["admin", "read"])
+def test_wrong_password_is_sent_once_per_account(
+    monkeypatch, admin_user, admin_pass, attempts, first
+) -> None:
+    clients, sent = _from_env(monkeypatch, admin_user, admin_pass)
+    order = (clients.admin, clients.read)
+    for client in order if first == "admin" else order[::-1]:
+        with pytest.raises(BiAuthFailed):
+            client.ensure_login()
+    assert len(sent) == attempts

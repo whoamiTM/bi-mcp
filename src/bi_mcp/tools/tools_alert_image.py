@@ -71,11 +71,11 @@ def _tool_get_alert_image(client: BiClients, args: dict) -> Any:
     alerts = shapers.shape_alerts(client.call("alertlist", **payload), limit=200)
     # shape_alerts wraps a non-list response (BI error object, login challenge)
     # as a single [{"raw": <payload>}] sentinel — which the `not alerts` guard
-    # below would NOT catch. Surface the upstream payload instead of letting it
+    # below would NOT catch. Report that instead of letting it
     # fall through to a misleading "no path record" error.
     if len(alerts) == 1 and set(alerts[0]) == {"raw"}:
         raise BiError(
-            f"alertlist for {short} returned an unexpected payload: {alerts[0]['raw']!r}"
+            f"alertlist for {short} returned an unexpected payload: {type(alerts[0]['raw']).__name__}, not a list"
         )
     if not alerts:
         when = f" at/before {args['at']!r}" if args.get("at") is not None else ""

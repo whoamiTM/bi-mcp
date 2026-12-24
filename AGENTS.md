@@ -79,7 +79,11 @@ instead of the shaped view. Use it when shaping might be hiding a field
 you need, or when a future BI build's response shape doesn't match the
 shaper. On `bi_list_alerts`/`bi_list_clips`/`bi_list_log` an explicit
 `limit` still caps the raw list (entries stay verbatim; `bi_list_log`'s raw
-path skips the filters).
+path skips the filters). The session token is always removed from it. On
+`bi_set_camera`, `bi_set_profile` and `bi_update_record`, `raw=true` raises
+when the reply was lost or the change couldn't be verified, with the previous
+values in the message (a reboot whose stream dip wasn't seen is normal, and
+doesn't raise).
 
 ---
 
@@ -286,8 +290,12 @@ bi_list_alerts(camera="SecCam_3", limit=1)  → memo should appear
 | true  | true       | `reset`/`reboot` only: BI accepted AND the stream dip was observed | Done |
 | true  | false      | BI accepted but post-read couldn't confirm (verify-side blip, or stream-dip not seen for reboot/reset) | Re-read state manually; do NOT blindly retry — some ops are not idempotent (`pause` is additive, `reboot`/`reset` are disruptive) |
 | true  | omitted    | All other ops: BI accepted AND the camconfig/camlist post-read confirmed the change | Done |
-| false | present    | BI's reply had no `success`, so the write may or may not have run. `verified: true` means the read-back shows the change | Read `reason` and the current state before retrying |
-| false | omitted    | BI rejected the write | Read `reason` and decide |
+| false | present    | BI's reply was lost (timeout, HTTP error, garbled) or had no `success`, so the write may or may not have run. `verified: true` means the read-back shows the change | Read `reason` and the current state before retrying |
+| (error raised) | — | BI rejected the write, or it was never sent | Read the message and decide |
+
+`bi_set_camera` and `bi_update_record` refuse, with nothing sent, when the
+current value (or the camera itself) can't be read first: without it the
+change couldn't be undone.
 
 When `verified=false`, look at `verify_error_kind`:
 
@@ -474,14 +482,15 @@ flag bits we haven't characterized.
 `verified` is always present. Once BI accepted the write, a failed verify read
 or a mismatch is reported as `verified: false` + `verify_error_kind` (Rule 2),
 not raised, so `previous_memo` / `previous_flags` are there to revert with.
-Only `raw=true` raises, with the previous values in the message.
+Only `raw=true` raises, with the previous values in the message. A write whose
+reply was lost is reported the same way, with `ok: false`.
 
 ### Rule 8 — `bi_set_camera` op-specific gotchas
 
 - **output**: the BI reply echoes the *pre-write* value, not the new one. The tool re-reads `bi_get_camera_config` to verify — do not interpret the raw reply value as the post-write state.
 - **audio**: toggling audio restarts the camera's stream (~1-2s reconnect lag). Don't follow immediately with a state-sensitive read.
 - **profile+lock**: setting `profile=-1` on an *enabled* camera is silently coerced to 0 (scheduled) by BI. Only works as "hold at -1" on a *disabled* camera. Verify the post-write value rather than assuming the requested profile landed.
-- **pause**: pause codes are *additive* (bitmask). Probe with `bi_get_camera_config` to see the current `pause` value before setting, or you may clear a pause set by a different caller.
+- **pause**: verified against the seconds left before and after; adding time to an indefinite pause can't be confirmed, so it comes back `verified: false`. Pause codes are *additive* (bitmask). Probe with `bi_get_camera_config` to see the current `pause` value before setting, or you may clear a pause set by a different caller.
 - **reset**: this is a *stream reload*, NOT a counter or alert reset. Use it only when a camera feed is stuck. Tool refuses upfront if camera is offline.
 - **reboot**: end-to-end ~75s on this install (10s for BI to mark offline + ~65s for the camera to return). The verify window is only 10s, so `{ok: true, verified: false}` in the response is expected and normal — BI accepted the reboot cmd, the dip just happened outside the sampling window. **Do NOT re-fire the cmd on `verified: false`** (that would mean a second hardware power cycle). Poll `bi_list_cameras` until `isOnline` cycles false→true to confirm.
 - **All ops require admin**: `bi_set_camera` always routes through the admin client. `BI_ADMIN_USER` and `BI_ADMIN_PASS` must be set.
