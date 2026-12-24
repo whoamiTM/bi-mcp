@@ -935,3 +935,100 @@ def test_a_memo_write_keeps_flagged_unless_told_otherwise(
     assert out.get("flagged_auto_preserved", False) is pinned
     if pinned:
         assert out["flags"] & FLAGGED == before & FLAGGED
+
+
+# --- every write tool: exact arguments, one real camera -----------------------
+
+@pytest.fixture
+def write_tools(monkeypatch) -> dict:
+    """The write tools as registered: what the server and the CLI both call."""
+    tools = {}
+    monkeypatch.setattr(tm, "register_tool", lambda name, fn, **_k: tools.update({name: fn}))
+    tm.register()
+    return tools
+
+
+GOOD_ARGS = {
+    "bi_trigger_camera": {"camera": "X"},
+    "bi_set_ptz_preset": {"camera": "X", "preset": 1},
+    "bi_export_clip": {"path": "@1", "startms": 0},
+    "bi_set_profile": {"profile": 2},
+    "bi_update_record": {"path": "@1", "memo": "new"},
+    "bi_set_camera": {"camera": "X", "audio": True},
+}
+BAD_ARGS = [
+    *[(name, {"protect": True}, "'protect' was unexpected") for name in GOOD_ARGS],
+    ("bi_set_profile", {"profile": True}, "True is not of type"),
+    ("bi_set_profile", {"profile": 1.5}, "1.5 is not of type"),
+    ("bi_set_profile", {"profile": None}, "None is not of type"),
+    ("bi_set_ptz_preset", {"preset": True}, "True is not of type"),
+    ("bi_set_ptz_preset", {"preset": 2.7}, "2.7 is not of type"),
+    ("bi_export_clip", {"startms": True}, "True is not of type"),
+    ("bi_export_clip", {"audio": "false"}, "'false' is not of type"),
+    ("bi_update_record", {"flags": True, "mask": True}, "True is not of type"),
+    ("bi_set_camera", {"pause": True}, "True is not of type"),
+    ("bi_trigger_camera", {"camera": 5}, "5 is not of type"),
+    ("bi_trigger_camera", {"raw": "yes"}, "'yes' is not of type"),
+]
+
+
+def test_every_write_tool_is_covered(write_tools) -> None:
+    assert set(write_tools) == set(GOOD_ARGS)
+
+
+@pytest.mark.parametrize("name", GOOD_ARGS)
+def test_good_arguments_are_sent(monkeypatch, write_tools, name) -> None:
+    server = _Server(_state())
+    write_tools[name](_clients(server, monkeypatch), GOOD_ARGS[name])
+    assert len(server.writes) == 1
+
+
+@pytest.mark.parametrize(("name", "bad", "why"), BAD_ARGS)
+def test_bad_arguments_send_nothing(monkeypatch, write_tools, name, bad, why) -> None:
+    server = _Server(_state())
+    with pytest.raises(BiBadRequest) as e:
+        write_tools[name](_clients(server, monkeypatch), {**GOOD_ARGS[name], **bad})
+    assert str(e.value).startswith(f"{name}: ")
+    assert why in str(e.value)
+    assert str(e.value).endswith("Nothing was sent.")
+    assert server.writes == []
+
+
+def test_rename_still_gets_its_own_refusal(monkeypatch, write_tools) -> None:
+    server = _Server(_state())
+    with pytest.raises(BiBadRequest, match="no longer renames cameras"):
+        write_tools["bi_set_camera"](
+            _clients(server, monkeypatch), {"camera": "X", "rename": "Y"}
+        )
+    assert server.writes == []
+
+
+def test_boolean_profile_is_refused_by_the_tool_itself(monkeypatch) -> None:
+    server = _Server(_state())
+    with pytest.raises(BiBadRequest):
+        PROFILE(_clients(server, monkeypatch), {"profile": True})
+    assert server.writes == []
+
+
+@pytest.mark.parametrize("name", ["bi_trigger_camera", "bi_set_ptz_preset"])
+@pytest.mark.parametrize(
+    ("rows", "message"),
+    [
+        (None, "on 'X' refused: the camera list could not be read. Nothing was sent."),
+        ([], ": camera 'X' not found in camlist. Nothing was sent. Use bi_list_cameras to "
+         "verify the short name."),
+        (_camlist() * 2, "on 'X' refused: more than one camera has that name, so the change "
+         "could hit the wrong one. Nothing was sent. Rename one in the Blue Iris UI."),
+        ([{"optionValue": "X", "group": []}], "on 'X' refused: that is a camera group. "
+         "Nothing was sent. Pass a single camera."),
+    ],
+    ids=["unreadable", "missing", "shared-name", "group"],
+)  # fmt: skip
+def test_trigger_and_ptz_need_exactly_one_camera(
+    monkeypatch, write_tools, name, rows, message
+) -> None:
+    server = _Server({"camlist": rows})
+    with pytest.raises(BiBadRequest) as e:
+        write_tools[name](_clients(server, monkeypatch), GOOD_ARGS[name])
+    assert str(e.value) == name + (message if message.startswith(":") else f" {message}")
+    assert server.writes == []

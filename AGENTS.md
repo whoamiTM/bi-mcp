@@ -295,8 +295,13 @@ bi_list_alerts(camera="SecCam_3", limit=1)  → memo should appear
 
 `bi_set_camera`, `bi_set_profile` and `bi_update_record` refuse, with nothing
 sent, when the current value can't be read first: without it the change
-couldn't be undone. `bi_set_camera` also refuses a name that isn't exactly one
-camera: missing, shared by two cameras (case ignored), or a group.
+couldn't be undone. `bi_set_camera`, `bi_trigger_camera` and
+`bi_set_ptz_preset` also refuse a name that isn't exactly one camera: missing,
+shared by two cameras (case ignored), or a group.
+
+Every write tool refuses an argument it doesn't know or of the wrong type
+(`profile=true`, a misspelled `protect=true`), with nothing sent, from the MCP
+server and the command line alike.
 
 When `verified=false`, look at `verify_error_kind`:
 

@@ -18,7 +18,10 @@ Operating rules (see AGENTS.md § Mutation patterns):
 
 from __future__ import annotations
 
+import functools
 from typing import Any
+
+import jsonschema
 
 from .. import shapers
 from ..client import (
@@ -246,6 +249,7 @@ def _tool_trigger_camera(client: BiClients, args: dict) -> Any:
             "`trigger` JSON cmd is gated behind admin. Set BI_ADMIN_USER/"
             "BI_ADMIN_PASS in bi-mcp/.env, or grant admin to BI_USER."
         )
+    _find_camera(client.admin_call("camlist"), camera, "bi_trigger_camera")
     payload: dict[str, Any] = {"camera": camera}
     # Per BI manual § *trigger*: `memo` and `jpeg` are optional pass-through
     # fields that set the alert's database memo / use a supplied JPEG.
@@ -281,6 +285,7 @@ def _tool_set_ptz_preset(client: BiClients, args: dict) -> Any:
     if not (1 <= preset_int <= 20):
         raise BiBadRequest(f"'preset' must be 1..20 (got {preset_int})")
 
+    _find_camera(client.call("camlist"), camera, "bi_set_ptz_preset")
     # Per BI manual § *ptz*: button 101..120 = "Go to preset position 1..20".
     button = 100 + preset_int
     raw = client.call_raw("ptz", camera=camera, button=button)
@@ -317,7 +322,7 @@ def _tool_set_profile(client: BiClients, args: dict) -> Any:
     # Profiles are addressed by *number*, not by name, at the JSON level; we
     # accept names too for ergonomics and resolve them via the login data.
     profile_num: int
-    if isinstance(profile, int) or (isinstance(profile, str) and profile.lstrip("-").isdigit()):
+    if _is_int(profile) or (isinstance(profile, str) and profile.lstrip("-").isdigit()):
         try:
             profile_num = int(profile)
         except ValueError as e:
@@ -1556,11 +1561,11 @@ def _verify_stream_dip(
     return {"observed_offline_transition": saw_transition, "samples": samples}
 
 
-def _find_camera(camlist: Any, camera: str) -> dict[str, Any]:
+def _find_camera(camlist: Any, camera: str, tool: str = "bi_set_camera") -> dict[str, Any]:
     """The row of the one camera with this name; raises if there isn't exactly one."""
     if not isinstance(camlist, list):
         raise BiBadRequest(
-            f"bi_set_camera on {camera!r} refused: the camera list could not be "
+            f"{tool} on {camera!r} refused: the camera list could not be "
             "read. Nothing was sent.",
             hint="Retry once Blue Iris is responsive.",
         )
@@ -1571,18 +1576,18 @@ def _find_camera(camlist: Any, camera: str) -> dict[str, Any]:
     ]
     if not any(cam["optionValue"] == camera for cam in rows):
         raise BiBadRequest(
-            f"bi_set_camera: camera {camera!r} not found in camlist. Nothing was "
+            f"{tool}: camera {camera!r} not found in camlist. Nothing was "
             "sent. Use bi_list_cameras to verify the short name."
         )
     if len(rows) > 1:
         raise BiBadRequest(
-            f"bi_set_camera on {camera!r} refused: more than one camera has that "
+            f"{tool} on {camera!r} refused: more than one camera has that "
             "name, so the change could hit the wrong one. Nothing was sent. "
             "Rename one in the Blue Iris UI."
         )
     if "group" in rows[0]:
         raise BiBadRequest(
-            f"bi_set_camera on {camera!r} refused: that is a camera group. Nothing "
+            f"{tool} on {camera!r} refused: that is a camera group. Nothing "
             "was sent. Pass a single camera."
         )
     return rows[0]
@@ -1932,8 +1937,24 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
 # ---------------------------------------------------------------------------
 
 
+def _register_write(name: str, fn: Any, *, schema: dict[str, Any], **kwargs: Any) -> None:
+    """Register a write tool behind a check of its arguments against its schema.
+    The MCP server checks them too, but the CLI calls the tool directly, and an
+    ignored typo there means a different write from the one asked for."""
+
+    @functools.wraps(fn)
+    def checked(client: BiClients, args: dict) -> Any:
+        error = next(jsonschema.Draft202012Validator(schema).iter_errors(args), None)
+        # A rename falls through to the tool's own refusal, which says why.
+        if error is not None and not (name == "bi_set_camera" and "rename" in args):
+            raise BiBadRequest(f"{name}: {error.message}. Nothing was sent.")
+        return fn(client, args)
+
+    register_tool(name, checked, schema=schema, **kwargs)
+
+
 def register() -> None:
-    register_tool(
+    _register_write(
         "bi_trigger_camera",
         _tool_trigger_camera,
         description=(
@@ -1960,7 +1981,7 @@ def register() -> None:
                 },
             },
             "required": ["camera"],
-            "additionalProperties": True,
+            "additionalProperties": False,
         },
         annotations={
             "readOnlyHint": False,
@@ -1970,7 +1991,7 @@ def register() -> None:
         },
     )
 
-    register_tool(
+    _register_write(
         "bi_set_ptz_preset",
         _tool_set_ptz_preset,
         description=(
@@ -1992,7 +2013,7 @@ def register() -> None:
                 },
             },
             "required": ["camera", "preset"],
-            "additionalProperties": True,
+            "additionalProperties": False,
         },
         annotations={
             "readOnlyHint": False,
@@ -2002,7 +2023,7 @@ def register() -> None:
         },
     )
 
-    register_tool(
+    _register_write(
         "bi_export_clip",
         _tool_export_clip,
         description=(
@@ -2072,7 +2093,7 @@ def register() -> None:
                 },
             },
             "required": [],
-            "additionalProperties": True,
+            "additionalProperties": False,
         },
         annotations={
             "readOnlyHint": False,
@@ -2082,7 +2103,7 @@ def register() -> None:
         },
     )
 
-    register_tool(
+    _register_write(
         "bi_set_profile",
         _tool_set_profile,
         description=(
@@ -2103,6 +2124,7 @@ def register() -> None:
             "properties": {
                 **COMMON_SCHEMA,
                 "profile": {
+                    "type": ["integer", "string"],
                     "description": (
                         "Profile number (0-7), profile name, or -1 to toggle "
                         "schedule hold/run. A same-profile request (e.g. "
@@ -2112,7 +2134,7 @@ def register() -> None:
                 },
             },
             "required": ["profile"],
-            "additionalProperties": True,
+            "additionalProperties": False,
         },
         annotations={
             "readOnlyHint": False,
@@ -2122,7 +2144,7 @@ def register() -> None:
         },
     )
 
-    register_tool(
+    _register_write(
         "bi_update_record",
         _tool_update_record,
         description=(
@@ -2206,7 +2228,7 @@ def register() -> None:
                 },
             },
             "required": ["path"],
-            "additionalProperties": True,
+            "additionalProperties": False,
         },
         annotations={
             "readOnlyHint": False,
@@ -2216,7 +2238,7 @@ def register() -> None:
         },
     )
 
-    register_tool(
+    _register_write(
         "bi_set_camera",
         _tool_set_camera,
         description=(
@@ -2282,6 +2304,7 @@ def register() -> None:
                     "description": "Start/stop manual recording. Verified via camlist.isManRec.",
                 },
                 "pause": {
+                    "type": ["integer", "string"],
                     "description": (
                         "Pause the camera. Int code -1..10 OR named string. Codes: "
                         "-1=indefinite, 0=off (cancel), 1=add30s, 2=add5m, 3=add30m, "
