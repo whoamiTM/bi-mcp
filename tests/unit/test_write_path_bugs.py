@@ -219,10 +219,8 @@ def test_update_record_unreadable_post_read_without_flag_intent() -> None:
     assert out["verify_error_kind"] == "verify_error"
 
 
-@pytest.mark.parametrize("before, after", [(2, None), (None, 2)])
-def test_update_record_unchecked_flags_are_not_verified(before, after) -> None:
-    st = _Record({"memo": "new", "flags": after})
-    st.reads[0] = {"memo": "old", "flags": before}
+def test_update_record_unchecked_flags_are_not_verified() -> None:
+    st = _Record({"memo": "new", "flags": None})
     out = tm._tool_update_record(st, {"path": "@1", "memo": "new", "preserve_flagged": False})
     assert out["verified"] is False
     assert out["verify_error_kind"] == "verify_error"

@@ -255,13 +255,15 @@ def test_raw_reboot_with_a_lost_reply_is_not_called_confirmed(monkeypatch) -> No
         ({"memo": "old"}, {"flagged": True}),
         ({"flags": 2}, {"memo": "new", "preserve_flagged": False}),
         ({"memo": "old"}, {"flagged": True, "preserve_flagged": False}),
+        ({"memo": "old"}, {"memo": "new", "preserve_flagged": False}),
+        ({"flags": 2}, {"flagged": True}),
         ({"memo": 5, "flags": 2}, {"memo": "new"}),
         ({"memo": "old", "flags": "2"}, {"flagged": True}),
         ({"memo": "old", "flags": True}, {"flagged": True}),
     ],
     ids=[
         "unreadable", "no-memo", "no-flags-to-preserve", "no-flags", "no-memo-opt-out",
-        "no-flags-opt-out", "memo-not-text", "flags-not-a-number", "flags-true",
+        "no-flags-opt-out", "no-flags-raw-semantics", "no-memo-flag-change", "memo-not-text", "flags-not-a-number", "flags-true",
     ],
 )
 def test_update_without_the_old_value_is_refused(monkeypatch, clipstats, args) -> None:
@@ -510,7 +512,8 @@ def _from_env(monkeypatch, admin_user, admin_pass) -> tuple[BiClients, list]:
 
 @pytest.mark.parametrize(
     ("admin_user", "admin_pass", "attempts"),
-    [("Same", "p", 1), ("same", "p", 1), ("Same", "other", 2), ("admin", "p", 2)],
+    # The login hash covers the name as typed, so another case is another login.
+    [("Same", "p", 1), ("same", "p", 2), ("Same", "other", 2), ("admin", "p", 2)],
     ids=["same-account", "same-but-case", "other-password", "other-user"],
 )
 @pytest.mark.parametrize("first", ["admin", "read"])
@@ -667,3 +670,138 @@ def test_write_that_timed_out_before_leaving_still_raises(monkeypatch, tool, arg
 
     with pytest.raises(BiUnreachable, match="timed out"):
         tool(_clients(_Server(_state(), unsent), monkeypatch), args)
+
+
+# --- review round 2 -----------------------------------------------------------
+
+@pytest.mark.parametrize("enable", [True, False])
+def test_enable_also_returns_the_profile_override(monkeypatch, enable) -> None:
+    """Blue Iris resets the camera's own profile and lock along with it."""
+    state = {**_state(), "camconfig": {**CAMCONFIG, "enabled": not enable, "profile": 3, "lock": 1}}
+
+    def on_write(_body):
+        server.state["camconfig"] = {**CAMCONFIG, "enabled": enable}
+        return {"result": "success"}
+
+    server = _Server(state, on_write)
+    out = tm._tool_set_camera(_clients(server, monkeypatch), {"camera": "X", "enable": enable})
+    assert (out["ok"], out["previous"], out["new"]) == (True, not enable, enable)
+    assert (out["previous_profile"], out["previous_lock"]) == (3, 1)
+
+
+def test_raw_enable_error_lists_the_profile_override(monkeypatch) -> None:
+    state = {**_state(), "camconfig": {**CAMCONFIG, "profile": 3, "lock": 1}}
+    with pytest.raises(BiError, match="Previous values: enabled=True, profile=3, lock=1"):
+        tm._tool_set_camera(
+            _clients(_Server(state), monkeypatch), {"camera": "X", "enable": False, "raw": True}
+        )
+
+
+@pytest.mark.parametrize("bad", [{"profile": None}, {"lock": "zz"}])
+def test_enable_needs_a_readable_profile_override(monkeypatch, bad) -> None:
+    server = _Server({**_state(), "camconfig": {**CAMCONFIG, **bad}})
+    with pytest.raises(BiError, match="Nothing was sent"):
+        tm._tool_set_camera(_clients(server, monkeypatch), {"camera": "X", "enable": False})
+    assert server.writes == []
+
+
+CAM, PROFILE, RECORD = tm._tool_set_camera, tm._tool_set_profile, tm._tool_update_record
+RETRY = "Retry once Blue Iris is responsive."
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "state", "message"),
+    [
+        (CAM, {"camera": "X", "hide": True}, {"camlist": None},
+         "bi_set_camera on 'X' refused: the camera list could not be read. Nothing was sent."),
+        (CAM, {"camera": "X", "hide": True}, {"camlist": []},
+         "bi_set_camera: camera 'X' not found in camlist. Nothing was sent. Use "
+         "bi_list_cameras to verify the short name."),
+        (CAM, {"camera": "X", "hide": True}, {"camlist": _camlist() * 2},
+         "bi_set_camera on 'X' refused: more than one camera has that name, so the change "
+         "could hit the wrong one. Nothing was sent. Rename one in the Blue Iris UI."),
+        (CAM, {"camera": "X", "hide": True}, {"camlist": [{"optionValue": "X", "group": []}]},
+         "bi_set_camera on 'X' refused: that is a camera group. Nothing was sent. Pass a "
+         "single camera."),
+        (CAM, {"camera": "X", "audio": True}, {"camconfig": {}},
+         "bi_set_camera op='audio' on 'X' refused: the current value could not be read, so "
+         f"the change could not be undone. Nothing was sent. {RETRY}"),
+        (PROFILE, {"profile": 2}, {"status": {}},
+         "bi_set_profile refused: the current profile and lock could not be read, so the "
+         f"change could be neither verified nor undone. Nothing was sent. {RETRY}"),
+        (RECORD, {"path": "@1", "memo": "new"}, {"clipstats": {"memo": 1}},
+         "bi_update_record on '@1' refused: clipstats gave no usable memo and flags, so the "
+         f"change could not be undone. Nothing was sent. {RETRY}"),
+    ],
+)  # fmt: skip
+def test_refusal_messages(monkeypatch, tool, args, state, message) -> None:
+    server = _Server({**_state(), **state})
+    with pytest.raises(BiError) as e:
+        tool(_clients(server, monkeypatch), args)
+    assert str(e.value) == message
+    assert server.writes == []
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "after", "message", "previous"),
+    [
+        (CAM, {"camera": "X", "audio": True}, {"camconfig": {}},
+         "the read-back had no usable value.", "previous=False"),
+        (CAM, {"camera": "X", "hide": True}, {"camlist": []},
+         "the read-back had no usable value.", "previous=False"),
+        (CAM, {"camera": "X", "reboot": True}, {"camlist": []},
+         "no read showed whether the camera was online after the write.", "previous=None"),
+        (PROFILE, {"profile": 2}, {"status": {}},
+         "the read-back had no usable profile and lock.", "profile=1, lock=0"),
+        (RECORD, {"path": "@1", "memo": "new"}, {"clipstats": {}},
+         "post-write clipstats had no usable memo, so the change can't be confirmed.",
+         "memo='old', flags=2"),
+        (RECORD, {"path": "@1", "flagged": False}, {"clipstats": {}},
+         "post-write clipstats had no usable flags, so the change can't be confirmed.",
+         "memo='old', flags=2"),
+        (RECORD, {"path": "@1", "memo": "new", "preserve_flagged": False},
+         {"clipstats": {"memo": "new"}},
+         "post-write clipstats had no usable flags, so side effects on them can't be ruled out.",
+         "memo='old', flags=2"),
+    ],
+)  # fmt: skip
+@pytest.mark.usefixtures("short_dip_window")
+def test_unverified_messages(monkeypatch, tool, args, after, message, previous) -> None:
+    server = _Server(_state())
+    _then(server, **after)
+    clients = _clients(server, monkeypatch)
+    assert tool(clients, args)["verify_error"] == message
+    server.state = _state()
+    name = {CAM: "bi_set_camera", PROFILE: "bi_set_profile", RECORD: "bi_update_record"}[tool]
+    with pytest.raises(BiError) as e:
+        tool(clients, {**args, "raw": True})
+    assert str(e.value) == (
+        f"{name}: Blue Iris replied to the write, but it could not be verified: {message} "
+        f"Check the current state before retrying. Previous values: {previous}."
+    )
+
+
+@pytest.mark.parametrize("landed", [True, False])
+def test_lost_reply_messages(monkeypatch, landed) -> None:
+    server = _Server(_state())
+    server.on_write = lambda b: (_land(server, b) if landed else None) or httpx.Response(503)
+    after = (
+        "The read-back shows the change."
+        if landed
+        else "sent profile=2 but post-write status shows profile=1."
+    )
+    with pytest.raises(BiError) as e:
+        PROFILE(_clients(server, monkeypatch), {"profile": 2, "raw": True})
+    assert str(e.value).startswith(
+        "bi_set_profile: the write was sent, but its reply was lost (Blue Iris returned "
+        f"HTTP 503 (0 bytes)). {after}"
+    )
+
+
+def test_write_tools_share_one_contract_text(monkeypatch) -> None:
+    seen = {}
+    monkeypatch.setattr(tm, "register_tool", lambda n, _f, description, **_k: seen.update({n: description}))
+    tm.register()
+    for name in ("bi_set_camera", "bi_set_profile", "bi_update_record"):
+        assert tm._WRITE_CONTRACT in seen[name]
+        assert "not an error" not in seen[name] and "never an error" not in seen[name]

@@ -488,6 +488,7 @@ reply was lost is reported the same way, with `ok: false`.
 
 ### Rule 8 — `bi_set_camera` op-specific gotchas
 
+- **enable**: either way, BI also resets the camera's own profile and lock, and turning it back on does not restore them. The response carries `previous_profile` and `previous_lock`; put an override back with `profile`+`lock`.
 - **output**: the BI reply echoes the *pre-write* value, not the new one. The tool re-reads `bi_get_camera_config` to verify — do not interpret the raw reply value as the post-write state.
 - **audio**: toggling audio restarts the camera's stream (~1-2s reconnect lag). Don't follow immediately with a state-sensitive read.
 - **profile+lock**: setting `profile=-1` on an *enabled* camera is silently coerced to 0 (scheduled) by BI. Only works as "hold at -1" on a *disabled* camera. Verify the post-write value rather than assuming the requested profile landed.

@@ -1195,7 +1195,7 @@ def from_env() -> BiClients:
     explicit_admin: BiClient | None = None
     if admin_user and admin_pass:
         explicit_admin = BiClient(host=host, port=port, user=admin_user, password=admin_pass)
-        if (admin_user.casefold(), admin_pass) == (read.user.casefold(), read._password):
+        if (admin_user, admin_pass) == (read.user, read._password):
             # One account: don't send Blue Iris the same wrong password twice.
             explicit_admin._login_rejected = read._login_rejected
     # Else: no explicit admin. BI is NOT contacted here — the `BI_USER as

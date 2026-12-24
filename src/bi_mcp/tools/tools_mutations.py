@@ -49,6 +49,16 @@ def _require_mutations() -> None:
         )
 
 
+# In the description of every tool that can hand back previous values.
+_WRITE_CONTRACT = (
+    "Refused, with nothing sent, if the current value can't be read first. "
+    "verified:false (see verify_error_kind) means the change wasn't confirmed; "
+    "ok:false means the reply was lost or unclear, so the write may have run. "
+    "With raw=true both raise an error that lists the previous values. In all of "
+    "these cases re-read the state before sending anything again. "
+)
+
+
 def _is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -978,14 +988,15 @@ def _tool_update_record(client: BiClients, args: dict) -> Any:
     else:
         preserve_flagged = True
     needed = []
-    if "memo" in payload and not isinstance(previous_memo, str):
+    # Both, whatever is being changed: Blue Iris can clear a flag on a memo write.
+    if not isinstance(previous_memo, str):
         needed.append("memo")
-    if ("flags" in payload or preserve_flagged) and not _is_int(previous_flags):
+    if not _is_int(previous_flags):
         needed.append("flags")
     if needed:
         raise BiError(
             f"bi_update_record on {path!r} refused: clipstats gave no usable "
-            f"{' or '.join(needed)}, so the change could not be undone. Nothing "
+            f"{' and '.join(needed)}, so the change could not be undone. Nothing "
             "was sent. Retry once Blue Iris is responsive."
         )
     flagged_was_preserved = False
@@ -1125,11 +1136,11 @@ def _tool_update_record(client: BiClients, args: dict) -> Any:
         and "flags_off" not in intent
         and not problems
     ):
-        if not isinstance(previous_flags, int) or not isinstance(post_flags, int):
+        if not _is_int(post_flags):
             verify_error_kind = "verify_error"
             problems.append(
-                f"clipstats gave no usable flags (before={previous_flags!r}, "
-                f"after={post_flags!r}), so side effects on them can't be ruled out."
+                "post-write clipstats had no usable flags, so side effects on them "
+                "can't be ruled out."
             )
     if (
         not flagged_was_preserved
@@ -1670,6 +1681,7 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
     # (hide, manrec), pre-read camlist.
     previous: Any = None
     pre_camconfig: dict[str, Any] | None = None
+    pre_override: dict[str, Any] = {"profile": None, "lock": None}
     pre_camlist_row: dict[str, Any] | None = None
     try:
         pre_camlist_row = _find_camera(client.admin_call("camlist"), camera)
@@ -1677,13 +1689,14 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
             raw_pre = client.admin_call("camconfig", camera=camera)
             if isinstance(raw_pre, dict):
                 pre_camconfig = raw_pre
+                pre_lock_raw = raw_pre.get("lock")
+                try:
+                    pre_lock = int(pre_lock_raw) if pre_lock_raw is not None else None
+                except (TypeError, ValueError):
+                    pre_lock = None
+                pre_override = {"profile": raw_pre.get("profile"), "lock": pre_lock}
                 if op_name == "profile_lock":
-                    pre_lock_raw = raw_pre.get("lock")
-                    try:
-                        pre_lock = int(pre_lock_raw) if pre_lock_raw is not None else None
-                    except (TypeError, ValueError):
-                        pre_lock = None
-                    previous = {"profile": raw_pre.get("profile"), "lock": pre_lock}
+                    previous = pre_override
                 else:
                     pre_read_key = _CAMCONFIG_READ_KEY.get(op_name, op_name)
                     previous = raw_pre.get(pre_read_key)
@@ -1702,7 +1715,10 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
         ) from e
 
     # Nothing below may run without a value to go back to.
-    if op_name not in _VERIFY_VIA_STREAM_DIP and not _usable(op_name, previous):
+    # Enabling or disabling a camera also resets its own profile and lock.
+    if (op_name not in _VERIFY_VIA_STREAM_DIP and not _usable(op_name, previous)) or (
+        op_name == "enable" and not _usable("profile_lock", pre_override)
+    ):
         raise BiError(
             f"bi_set_camera op={op_name!r} on {camera!r} refused: the current "
             "value could not be read, so the change could not be undone. Nothing "
@@ -1733,6 +1749,13 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
     new_value: Any = None
     verify_method: str | None = None
     extras: dict[str, Any] = {}
+    previous_text = f"previous={previous!r}"
+    if op_name == "enable":
+        extras["previous_profile"] = pre_override["profile"]
+        extras["previous_lock"] = pre_override["lock"]
+        previous_text = (
+            f"enabled={previous}, profile={pre_override['profile']}, lock={pre_override['lock']}"
+        )
     verify_inconclusive: BiError | None = None
     verify_mismatch: str | None = None
     if op_name in _VERIFY_VIA_CAMCONFIG:
@@ -1896,7 +1919,7 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
         problem = str(verify_inconclusive) if verify_inconclusive else verify_mismatch
         if lost and not problem and op_name == "reboot" and not verified_value:
             problem = "No stream drop was seen, so it is unknown whether the reboot ran."
-        return _raw_reply("bi_set_camera", raw, lost, problem, f"previous={previous!r}")
+        return _raw_reply("bi_set_camera", raw, lost, problem, previous_text)
 
     # `verified` is meaningful for stream-dip ops always, and for the other
     # ops only when verify was inconclusive (verify-side auth blip). When
@@ -2104,11 +2127,9 @@ def register() -> None:
             "the change actually landed. Same-profile calls (profile==current) "
             "are refused because BI interprets them as 'engage hold' (use -1 "
             "explicitly for that). Returns {ok, verified, profile, lock, "
-            "previous_profile, previous_lock} (+ verify_error_kind/"
-            "verify_error when unverified; a mismatch is verified:false, "
-            "verify_error_kind='verify_mismatch', not an error) so the "
-            "caller can revert either axis. REVERT BEFORE "
-            "TURN END unless the user asked for a persistent change. Requires "
+            "previous_profile, previous_lock} so the caller can revert either axis. "
+            + _WRITE_CONTRACT
+            + "REVERT BEFORE TURN END unless the user asked for a persistent change. Requires "
             "BI_MCP_ALLOW_MUTATIONS=1."
         ),
         schema={
@@ -2150,7 +2171,8 @@ def register() -> None:
             "bits change, flags sets their on/off state). "
             "Mandatory pre-read via clipstats captures previous_memo + previous_flags "
             "for revert; mandatory post-read verifies the change landed. "
-            "**BI 5.9.9.71 quirk**: a memo-only `update` silently clears the "
+            + _WRITE_CONTRACT
+            + "**BI 5.9.9.71 quirk**: a memo-only `update` silently clears the "
             "`flagged` bit. To protect curation state, this tool auto-preserves "
             "the existing `flagged` bit on memo-only writes by default; the response "
             "includes `flagged_auto_preserved: true` when this happens. Pass "
@@ -2247,13 +2269,11 @@ def register() -> None:
             "Mandatory post-read verifies the change actually landed — per "
             "op via either camconfig (enable/audio/output/profile_lock/pause) "
             "or camlist (hide/manrec) or stream-transition sampling "
-            "(reset/reboot). After an accepted write, a mismatch or failed "
-            "post-read returns ok:true, verified:false + verify_error_kind "
-            "with `previous` intact, never an error (raw=true does raise then, "
-            "so an error there can mean the write ran). Refused, with nothing "
-            "sent, if the name isn't exactly one camera or its current value "
-            "can't be read. "
-            "**Footguns**: (1) BI silently accepts unknown camconfig fields "
+            "(reset/reboot). `enable` also returns previous_profile and "
+            "previous_lock, because Blue Iris resets the camera's own profile. "
+            "The name must be exactly one camera, not a shared name or a group. "
+            + _WRITE_CONTRACT
+            + "**Footguns**: (1) BI silently accepts unknown camconfig fields "
             "and ignores them — schema enforces `additionalProperties:false` "
             "to catch typos. (2) `output` write reply echoes the PRE-write "
             "value; verify uses a separate camconfig read. (3) `pause` "
