@@ -671,12 +671,12 @@ def shape_camera_set_result(
 
     Args:
       raw: the raw BI ``camconfig`` set reply (``{result, session, data}``).
-      op: the op name from the tool layer (``"rename"``, ``"hide"``,
+      op: the op name from the tool layer (``"hide"``,
           ``"enable"``, ``"audio"``, ``"output"``, ``"manrec"``, ``"pause"``,
           ``"profile_lock"``, ``"reset"``, ``"reboot"``).
       camera: the target camera short name.
-      previous: the pre-write value (op-specific shape; e.g. a string for
-          rename, a bool for hide, ``{"profile": int, "lock": int}`` for
+      previous: the pre-write value (op-specific shape; e.g. a bool for
+          hide, ``{"profile": int, "lock": int}`` for
           profile_lock).
       new: the verified post-write value (same shape as ``previous``).
       verify_method: one of ``"camconfig"`` (write reply or post-camconfig

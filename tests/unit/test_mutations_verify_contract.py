@@ -23,20 +23,9 @@ from bi_mcp.tools import tools_mutations as tm
 
 
 @pytest.fixture(autouse=True)
-def _mutations_on(monkeypatch, tmp_path):
-    monkeypatch.setattr("bi_mcp.rename_lock.LOCK_PATH", tmp_path / "rename.lock")
+def _mutations_on(monkeypatch):
     monkeypatch.setenv("BI_MCP_ALLOW_MUTATIONS", "1")
     monkeypatch.setattr("time.sleep", lambda _s: None)
-
-
-class _FreshSession:
-    """Serves the rename pre-read; post-reads go through ``verify_call``."""
-
-    def __init__(self, stub):
-        self.stub = stub
-
-    def call(self, cmd, **kw):
-        return self.stub.admin_call(cmd, **kw)
 
 
 class _Stub:
@@ -67,7 +56,7 @@ class _Stub:
 
     @contextlib.contextmanager
     def fresh_admin_session(self):
-        yield _FreshSession(self)
+        yield None
 
     def verify_call(self, _fresh, cmd, **kw):
         if isinstance(self.post, Exception):
@@ -204,11 +193,11 @@ def test_set_camera_camconfig_mismatch_reported_not_raised(args, pre, post) -> N
 def test_set_camera_camlist_mismatch_reported_not_raised() -> None:
     row = {"optionValue": "X", "optionDisplay": "Old", "hidden": False, "isManRec": False}
     st = _Stub(pre=[row], post=[row])
-    out = tm._tool_set_camera(st, {"camera": "X", "rename": "New"})
+    out = tm._tool_set_camera(st, {"camera": "X", "hide": True})
     assert out["ok"] is True
     assert out["verified"] is False
     assert out["verify_error_kind"] == "verify_mismatch"
-    assert out["previous"] == "Old"
+    assert out["previous"] is False
 
 
 def test_set_camera_reset_without_dip_reported_not_raised() -> None:
@@ -220,50 +209,12 @@ def test_set_camera_reset_without_dip_reported_not_raised() -> None:
     assert out["verify_error_kind"] == "verify_mismatch"
 
 
-@pytest.mark.parametrize(
-    "new_name",
-    ["Other", "other ", "Y", "y"],
-    ids=["display", "display-case-space", "short", "short-case"],
-)
-def test_set_camera_rename_collision_refused_before_write(new_name) -> None:
-    # Live 2026-10-22: BI accepted a rename onto another camera's name and
-    # that camera's registry key was wiped. Refuse before anything is sent.
-    rows = [
-        {"optionValue": "X", "optionDisplay": "Mine"},
-        {"optionValue": "Y", "optionDisplay": "Other"},
-    ]
-    st = _Stub(pre=rows, post=rows)
-    with pytest.raises(BiBadRequest, match="collides"):
-        tm._tool_set_camera(st, {"camera": "X", "rename": new_name})
-    assert st.writes == []
-
-
-def test_set_camera_rename_to_own_short_name_allowed() -> None:
-    rows = [
-        {"optionValue": "X", "optionDisplay": "Mine"},
-        {"optionValue": "Y", "optionDisplay": "Other"},
-    ]
-    post = [{"optionValue": "X", "optionDisplay": "X"}, rows[1]]
-    st = _Stub(pre=rows, post=post)
-    out = tm._tool_set_camera(st, {"camera": "X", "rename": "X"})
-    assert len(st.writes) == 1
-    assert out["ok"] is True
-
-
-@pytest.mark.parametrize("pre", [None, {"bad": 1}], ids=["none", "dict"])
-def test_set_camera_rename_refused_when_camlist_unreadable(pre) -> None:
-    # The collision check needs the camera list; without it, refuse (fail closed).
-    st = _Stub(pre=pre, post=pre)
-    with pytest.raises(BiBadRequest):
-        tm._tool_set_camera(st, {"camera": "X", "rename": "Other"})
-    assert st.writes == []
-
-
-def test_set_camera_rename_blank_refused() -> None:
-    rows = [{"optionValue": "X", "optionDisplay": "Mine"}]
-    st = _Stub(pre=rows, post=rows)
-    with pytest.raises(BiBadRequest):
-        tm._tool_set_camera(st, {"camera": "X", "rename": "   "})
+@pytest.mark.parametrize("extra", [{}, {"hide": True}], ids=["alone", "with-another-op"])
+def test_set_camera_rename_is_gone(extra) -> None:
+    """Refused, not dropped: a duplicate name wiped a camera (2026-10-22)."""
+    st = _Stub(pre=[{"optionValue": "X"}], post=[])
+    with pytest.raises(BiBadRequest, match="Blue Iris UI"):
+        tm._tool_set_camera(st, {"camera": "X", "rename": "New", **extra})
     assert st.writes == []
 
 

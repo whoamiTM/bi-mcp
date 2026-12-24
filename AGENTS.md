@@ -37,7 +37,7 @@ here. Read this first when entering a fresh session.
 | "Move PTZ to preset N" (requires mutations)                              | `bi_get_ptz_status` first → `bi_set_ptz_preset(...)`     |
 | "Change to night profile" (requires mutations)                           | `bi_get_status` first → `bi_set_profile(...)` → revert   |
 | "Export an MP4 of this alert / clip" (requires mutations + `clipcreate`) | `bi_export_clip(mode="create", path=…, startms=…)` → poll w/ `mode="status"` |
-| "Rename / hide / enable / pause / reboot camera X" (requires mutations)  | `bi_set_camera(camera="…", <op>=…)`, e.g. `hide=true` — one op per call; read op list from tool docstring first |
+| "Hide / enable / pause / reboot camera X" (requires mutations)  | `bi_set_camera(camera="…", <op>=…)`, e.g. `hide=true` — one op per call; read op list from tool docstring first |
 
 For static facts (camera → IP, role, friendly name), do **not** call
 `bi_list_cameras` — those are cached in user-level memory at
@@ -72,7 +72,7 @@ For static facts (camera → IP, role, friendly name), do **not** call
 | `bi_set_profile`        | `status` set |   ✓    |     ✓     | Switch active profile                                          |
 | `bi_export_clip`        | `export`     |   ✓    |     ✓     | Async MP4/AVI/WMV export from a clip range (modes: create / status / list). Requires BI user `clipcreate=true` |
 | `bi_update_record`      | `update`     |        |     ✓     | Set memo (≤35 chars) and/or flag bits (flagged/protected/archive/export_flag) on one alert or clip @record. Read-before-write captures previous_memo + previous_flags |
-| `bi_set_camera`         | `camconfig`  |   ✓    |     ✓     | 10 ops: rename, hide, enable, audio, output, manrec, pause, profile+lock, reset (stream reload), reboot. All verify post-write; reset/reboot have extended verify windows. |
+| `bi_set_camera`         | `camconfig`  |   ✓    |     ✓     | 9 ops: hide, enable, audio, output, manrec, pause, profile+lock, reset (stream reload), reboot. All verify post-write; reset/reboot have extended verify windows. |
 
 Every tool accepts `raw=true` — returns the underlying BI payload verbatim
 instead of the shaped view. Use it when shaping might be hiding a field
@@ -309,18 +309,10 @@ When `verified=false`, look at `verify_error_kind`:
   coerced to BI's sticky `lock=2` or `profile=-1` coerced to the global, the
   `verify_error` text names the way out: enable=false, then enable=true.
 
-**`bi_set_camera` rename refuses collisions.** A new name matching another
-camera's long or short name (case and surrounding whitespace ignored) is
-refused before anything is sent, as is a rename when camlist can't be read.
-Blue Iris accepts duplicate names, and renaming onto another camera's name,
-even briefly, wiped that camera's config on a live install. Never rename a
-camera "to test" on a production NVR. Renames run one at a time across
-bi-mcp processes sharing a user state dir, so one may wait up to 30s and then
-refuse with nothing sent. A name sent for one camera stays taken until
-Blue Iris lists it there, however long that takes; if it never does, the
-refusal says how to clear it. Names with a
-backslash or control characters are refused. Not covered: bi-mcp under another
-OS user or on another machine, or a rename made in the BI UI at the same moment.
+**bi-mcp does not rename cameras.** Blue Iris accepts duplicate names, and
+renaming onto another camera's name, even briefly, wiped that camera's config
+on a live install. A rename that times out can still land later, so no check
+over the API can rule a duplicate out. Point the user at the Blue Iris UI.
 
 ### Rule 3 — Revert global state before turn end
 

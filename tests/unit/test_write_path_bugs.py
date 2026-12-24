@@ -7,8 +7,6 @@ Fakes only; nothing here talks to Blue Iris.
 from __future__ import annotations
 
 import contextlib
-import subprocess
-import sys
 import threading
 import time
 
@@ -16,10 +14,8 @@ import httpx
 import pytest
 
 from bi_mcp import client as client_mod
-from bi_mcp import rename_lock as rl
 from bi_mcp.client import BiClient, BiClients
 from bi_mcp.errors import (
-    BiAdminAuthFailed,
     BiAuthFailed,
     BiBadRequest,
     BiError,
@@ -32,240 +28,9 @@ _real_sleep = time.sleep
 
 
 @pytest.fixture(autouse=True)
-def _env(monkeypatch, tmp_path):
+def _env(monkeypatch):
     monkeypatch.setenv("BI_MCP_ALLOW_MUTATIONS", "1")
     monkeypatch.setattr("time.sleep", lambda _s: _real_sleep(0.001))
-    monkeypatch.setattr(rl, "LOCK_PATH", tmp_path / "rename.lock")
-
-
-class _Bi:
-    """Camera names shared by several clients. With ``overlap``, the first
-    pre-write read waits for a second one, so unguarded renames both pass."""
-
-    def __init__(self, overlap=False):
-        self.names = {"A": "Cam A", "B": "Cam B"}
-        self.writes: list[tuple[str, str]] = []
-        self.write_exc: Exception | None = None
-        self._both = threading.Barrier(2) if overlap else None
-
-    def rows(self):
-        return [{"optionValue": k, "optionDisplay": v} for k, v in self.names.items()]
-
-    def pre_read(self, rows):
-        if self._both is not None:
-            with contextlib.suppress(threading.BrokenBarrierError):
-                self._both.wait(0.3)
-        return rows
-
-
-class _Client:
-    """One bi-mcp process. Its shared session never sees its own renames,
-    as on BI 5.9.9.71; a fresh session does."""
-
-    def __init__(self, bi):
-        self.bi = bi
-        self.stale_rows = bi.rows()
-
-    def resolve_admin(self):
-        return object()
-
-    def admin_call(self, cmd, **kw):
-        return self.bi.pre_read(self.stale_rows)
-
-    def admin_call_raw(self, cmd, camera, rename):
-        self.bi.writes.append((camera, rename))
-        self.bi.names[camera] = rename
-        if self.bi.write_exc is not None:
-            raise self.bi.write_exc
-        return {"result": "success"}
-
-    @contextlib.contextmanager
-    def fresh_admin_session(self):
-        yield self
-
-    def call(self, cmd, **kw):
-        rows = self.bi.rows()
-        return self.bi.pre_read(rows)
-
-    def verify_call(self, _fresh, cmd, **kw):
-        return self.bi.rows()
-
-
-def _rename(client, camera, name):
-    return tm._tool_set_camera(client, {"camera": camera, "rename": name})
-
-
-# --- concurrent renames -----------------------------------------------------
-
-def test_two_overlapping_renames_to_one_name_write_once() -> None:
-    bi = _Bi(overlap=True)
-    results: list[object] = []
-
-    def run(camera):
-        try:
-            results.append(_rename(_Client(bi), camera, "Same"))
-        except BiError as e:
-            results.append(e)
-
-    threads = [threading.Thread(target=run, args=(c,), daemon=True) for c in "AB"]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(timeout=10)
-    assert len(results) == 2
-    assert len(bi.writes) == 1
-    refused = [r for r in results if isinstance(r, BiError)]
-    assert len(refused) == 1 and "collides" in str(refused[0])
-
-
-def test_second_rename_on_the_same_session_sees_the_first() -> None:
-    bi = _Bi()
-    client = _Client(bi)
-    _rename(client, "A", "Same")
-    with pytest.raises(BiBadRequest, match="collides"):
-        _rename(client, "B", "Same")
-    assert bi.writes == [("A", "Same")]
-
-
-def test_rename_refused_while_another_process_holds_the_lock(monkeypatch) -> None:
-    monkeypatch.setattr(rl, "WAIT_S", 0.1)
-    code = (
-        "import sys, pathlib\n"
-        "from bi_mcp import rename_lock as rl\n"
-        "rl.LOCK_PATH = pathlib.Path(sys.argv[1])\n"
-        "with rl.rename_lock():\n"
-        "    print('held', flush=True)\n"
-        "    sys.stdin.read()\n"
-    )
-    bi = _Bi()
-    proc = subprocess.Popen(
-        [sys.executable, "-c", code, str(rl.LOCK_PATH)],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-    )
-    try:
-        assert proc.stdout.readline().strip() == "held"
-        with pytest.raises(BiError, match="Nothing was sent"):
-            _rename(_Client(bi), "A", "New")
-        assert bi.writes == []
-    finally:
-        proc.kill()  # a crashed holder must not leave the lock stuck
-        proc.communicate()
-    assert _rename(_Client(bi), "A", "New")["ok"] is True
-
-
-def test_rename_refused_when_the_lock_file_cannot_be_opened(monkeypatch, tmp_path) -> None:
-    monkeypatch.setattr(rl, "LOCK_PATH", tmp_path)  # a directory
-    bi = _Bi()
-    with pytest.raises(BiError, match="Nothing was sent"):
-        _rename(_Client(bi), "A", "New")
-    assert bi.writes == []
-
-
-def _send_unlisted(bi, camera, name, exc=BiUnreachable("timed out")):
-    """BI receives the rename but does not list it; the caller gets ``exc``."""
-    client = _Client(bi)
-
-    def write(cmd, camera, rename):
-        bi.writes.append((camera, rename))
-        raise exc
-
-    client.admin_call_raw = write
-    with pytest.raises(type(exc)):
-        _rename(client, camera, name)
-
-
-@pytest.mark.parametrize("exc", [BiUnreachable("timed out"), KeyboardInterrupt()])
-@pytest.mark.parametrize("offset", [0, 121, 300, -300, 30 * 86400])
-def test_name_stays_taken_until_bi_lists_it(monkeypatch, exc, offset) -> None:
-    """Neither time nor a clock step shows that a sent rename won't land."""
-    bi = _Bi()
-    _send_unlisted(bi, "A", "Same", exc)
-    then = time.time() + offset
-    monkeypatch.setattr("time.time", lambda: then)
-    with pytest.raises(BiError, match="Nothing was sent"):
-        _rename(_Client(bi), "B", " same")
-    assert bi.writes == [("A", "Same")]
-
-    bi.names["A"] = "Same"  # it lands
-    with pytest.raises(BiBadRequest, match="collides"):
-        _rename(_Client(bi), "B", "Same")
-    _rename(_Client(bi), "A", "Else")
-    assert _rename(_Client(bi), "B", "Same")["ok"] is True
-
-
-def test_rename_that_never_landed_is_cleared_by_sending_it_again() -> None:
-    bi = _Bi()
-    _send_unlisted(bi, "A", "Same")
-    _rename(_Client(bi), "B", "Unrelated")
-    with pytest.raises(BiError, match="send that same rename again"):
-        _rename(_Client(bi), "A", "Other")  # "Same" could still land after it
-    _rename(_Client(bi), "A", "Same")
-    _rename(_Client(bi), "A", "Other")
-    assert _rename(_Client(bi), "B", "Same")["ok"] is True
-
-
-def test_landed_rename_leaves_nothing_behind_for_a_later_ui_rename() -> None:
-    bi = _Bi()
-    _rename(_Client(bi), "A", "New")
-    bi.names["A"] = "Set in the BI UI"
-    assert _rename(_Client(bi), "A", "Newer")["ok"] is True
-    assert _rename(_Client(bi), "B", "New")["ok"] is True
-
-
-def test_damaged_record_refuses_until_deleted(monkeypatch) -> None:
-    record = rl.LOCK_PATH.with_suffix(".json")
-    record.write_text('[{"camera": "A", "na')
-    bi = _Bi()
-    later = time.time() + 30 * 86400
-    monkeypatch.setattr("time.time", lambda: later)
-    with pytest.raises(BiError, match="delete that file"):
-        _rename(_Client(bi), "B", "New")
-    assert bi.writes == []
-    record.unlink()
-    assert _rename(_Client(bi), "B", "New")["ok"] is True
-
-
-@pytest.mark.parametrize("step", ["os.replace", "os.fsync"])
-def test_failed_record_refuses_and_keeps_earlier_ones(monkeypatch, step) -> None:
-    """A full disk must not forget a name BI has not listed yet."""
-    bi = _Bi()
-    _send_unlisted(bi, "A", "Same")
-
-    def full(*a, **k):
-        raise OSError(28, "No space left on device")
-
-    with monkeypatch.context() as m:
-        m.setattr(step, full)
-        with pytest.raises(BiError, match="Nothing was sent"):
-            _rename(_Client(bi), "B", "Other")
-    with pytest.raises(BiError, match="Nothing was sent"):
-        _rename(_Client(bi), "B", "Same")
-    assert bi.writes == [("A", "Same")]
-
-
-@pytest.mark.parametrize("name", ["Cam B\x00", "Cam B\\Motion", "Cam\nB"])
-def test_rename_refuses_names_that_could_reach_another_key(name) -> None:
-    bi = _Bi()
-    with pytest.raises(BiBadRequest):
-        _rename(_Client(bi), "A", name)
-    assert bi.writes == []
-
-
-def test_default_lock_is_one_absolute_path_and_outlasts_a_rename() -> None:
-    code = (
-        "from platformdirs import user_cache_path\n"
-        "from bi_mcp import rename_lock as rl\n"
-        "assert user_cache_path('bi-mcp') not in rl.LOCK_PATH.parents\n"
-        "print(rl.LOCK_PATH)"
-    )
-    paths = {
-        subprocess.run(
-            [sys.executable, "-c", code], cwd=cwd, capture_output=True, text=True, check=True
-        ).stdout.strip()
-        for cwd in ("/", None)
-    }
-    assert len(paths) == 1 and paths.pop().endswith("rename.lock")
-    assert rl.WAIT_S > 12  # two renames of ~6s each
 
 
 # --- reset / reboot ---------------------------------------------------------
@@ -558,13 +323,13 @@ def test_cooldown_covers_relogin_but_not_other_users(rejecting) -> None:
     assert state["sent"] == 2
 
 
-def test_repeated_renames_send_a_rejected_admin_password_once(rejecting) -> None:
-    """The rename pre-read logs in through a throwaway client each time."""
+def test_verify_logins_share_the_cooldown(rejecting) -> None:
+    """Each verify read logs in through a throwaway client."""
     admin, state = rejecting
     clients = BiClients(read=BiClient(host="t", port=81, user="r", password="p"), admin=admin)
     for _ in range(3):
-        with pytest.raises(BiAdminAuthFailed):
-            _rename(clients, "A", "New")
+        with clients.fresh_admin_session() as fresh, pytest.raises(BiAuthFailed):
+            fresh.call("camlist")
     assert state["sent"] == 1
 
 

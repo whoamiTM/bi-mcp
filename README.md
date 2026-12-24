@@ -28,7 +28,7 @@ Some example questions you can ask once it's set up:
 >
 > What's the current PTZ preset on the pan-tilt camera?
 
-18 read-only tools register by default. 6 control tools (rename a
+18 read-only tools register by default. 6 control tools (pause a
 camera, switch profile, recall a PTZ preset, export a clip, and a couple
 more) register only when you explicitly opt in by setting
 `BI_MCP_ALLOW_MUTATIONS=1`. The project is MIT-licensed.
@@ -321,7 +321,7 @@ mutation-safety rules, see [AGENTS.md](AGENTS.md).
 | `bi_set_profile` | `status` (set) | ✓ | ✓ | Switch active profile (mutations flag). |
 | `bi_export_clip` | `export` | ✓ | ✓ | Async MP4/AVI/WMV export from a clip range (modes: create / status / list). Requires BI user `clipcreate=true`. |
 | `bi_update_record` | `update` | | ✓ | Set memo (≤35 chars) and/or flag bits on one alert or clip @record. Auto-preserves `flagged` on memo-only writes. |
-| `bi_set_camera` | `camconfig` | ✓ | ✓ | 10 ops: rename, hide, enable, audio, output, manrec, pause, profile+lock, reset, reboot. All verify post-write. |
+| `bi_set_camera` | `camconfig` | ✓ | ✓ | 9 ops: hide, enable, audio, output, manrec, pause, profile+lock, reset, reboot. All verify post-write. |
 
 ### Enabling mutating tools
 

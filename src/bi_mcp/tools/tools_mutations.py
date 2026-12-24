@@ -28,7 +28,6 @@ from ..client import (
     is_terminal_status_message,
 )
 from ..errors import (
-    BiAdminAuthFailed,
     BiAuthFailed,
     BiBadRequest,
     BiError,
@@ -36,7 +35,6 @@ from ..errors import (
     BiUnreachable,
     BiVerifyInconclusive,
 )
-from ..rename_lock import RenameSlot, rename_lock
 from ..utils.logging import log_tool_usage
 from .registry import mutations_enabled, register_tool
 from .tools_status import COMMON_SCHEMA
@@ -1160,8 +1158,7 @@ def _tool_update_record(client: BiClients, args: dict) -> Any:
 # Full table + cross-cutting rules in the auto-memory file
 # ``reference_camconfig_set_half_semantics.md``. Read that before changing this
 # tool — several fields have non-obvious behavior (output reply echoes the
-# PRE-write value, rename has same-session camlist staleness, pause codes are
-# additive, reset is a stream-reload not a counter-reset, etc.).
+# PRE-write value, pause codes are additive, reset is a stream-reload not a counter-reset, etc.).
 
 # Pause input: BI accepts integer codes -1..10 (manual § *camconfig*). For
 # ergonomics we also accept named strings — same shape as bi_set_profile.
@@ -1187,11 +1184,11 @@ _PAUSE_NAMES: dict[str, int] = {
 # doesn't accidentally get a no-op success.
 _TRUE_ONLY_OPS = frozenset({"reset", "reboot"})
 
-# The 10 op-key set — anything outside this is an unknown op. JSON-schema
+# The op-key set — anything outside this is an unknown op. JSON-schema
 # additionalProperties:false catches typos at the protocol layer, but this
 # constant is the authoritative tool-side enumeration.
 _OP_KEYS: frozenset[str] = frozenset({
-    "rename", "hide", "enable", "audio", "output", "manrec", "pause",
+    "hide", "enable", "audio", "output", "manrec", "pause",
     "profile", "lock", "reset", "reboot",
 })
 
@@ -1202,10 +1199,9 @@ _VERIFY_VIA_CAMCONFIG: frozenset[str] = frozenset({
 })
 
 # Ops verified via `camlist` (the only read channel that exposes them).
-# rename: optionDisplay (async ~2-3s; same-session staleness)
 # hide: hidden (sync)
 # manrec: isManRec (sync)
-_VERIFY_VIA_CAMLIST: frozenset[str] = frozenset({"rename", "hide", "manrec"})
+_VERIFY_VIA_CAMLIST: frozenset[str] = frozenset({"hide", "manrec"})
 
 # Ops verified by observing the camera stream transition (isOnline dip / FPS
 # drop). `reset` reloads the stream (~5s); `reboot` reboots the hardware
@@ -1270,6 +1266,15 @@ def _pick_op(args: dict) -> tuple[str, dict[str, Any]]:
     the BI-side payload to send (minus the ``camera`` key, which the caller
     adds).
     """
+    # Don't re-add: BI accepts duplicate names, a duplicate wiped another
+    # camera's config on a live install, and a rename that timed out may still
+    # land later, so no check here can rule a duplicate out.
+    if "rename" in args:
+        raise BiBadRequest(
+            "bi_set_camera no longer renames cameras: a duplicate name destroys "
+            "another camera's config and can't be ruled out over the API. Nothing "
+            "was sent. Rename the camera in the Blue Iris UI."
+        )
     mutation_keys = [k for k in args if k in _OP_KEYS]
     if not mutation_keys:
         raise BiBadRequest(
@@ -1307,20 +1312,7 @@ def _pick_op(args: dict) -> tuple[str, dict[str, Any]]:
 
     # Build payload (BI-side keys only; camera added by caller).
     payload: dict[str, Any] = {}
-    if op_key == "rename":
-        value = args["rename"]
-        if not isinstance(value, str) or not value.strip():
-            raise BiBadRequest(
-                f"'rename' must be a non-empty string (got {value!r})"
-            )
-        # BI keys its registry by camera name, so a backslash would be a path.
-        if "\\" in value or not value.isprintable():
-            raise BiBadRequest(
-                f"'rename' can't contain a backslash or control characters (got {value!r})"
-            )
-        payload["rename"] = value
-        op_name = "rename"
-    elif op_key == "hide":
+    if op_key == "hide":
         if not isinstance(args["hide"], bool):
             raise BiBadRequest(
                 f"'hide' must be a boolean (got {type(args['hide']).__name__})"
@@ -1444,17 +1436,15 @@ def _verify_camlist(
 
     Returns ``(new_value, camlist_row)`` or ``(None, None)`` if the camera
     can't be found in camlist. The retry budget mirrors the Phase 0
-    observations: rename has ~2-3s propagation, hide/manrec are sync but the
-    extra polls cost nothing.
+    observations: hide/manrec are sync, but the extra polls cost nothing.
 
     Uses a throwaway admin client (separate BI session) to defeat the
-    same-session camlist staleness observed for `rename` and `enable`
+    same-session camlist staleness observed for `enable`
     writes — see ``BiClients.fresh_admin_client`` and the semantics memory.
     """
     import time
 
     target_field = {
-        "rename": "optionDisplay",
         "hide": "hidden",
         "manrec": "isManRec",
     }.get(op_name)
@@ -1464,7 +1454,7 @@ def _verify_camlist(
             f"op={op_name!r}"
         )
 
-    delays = (0.0, 1.0, 2.0, 3.0)  # ~6s total budget — covers the ~2-3s rename lag
+    delays = (0.0, 1.0, 2.0, 3.0)  # ~6s total budget
     last_row: dict[str, Any] | None = None
     last_value: Any = None
     with client.fresh_admin_session() as fresh:
@@ -1572,37 +1562,11 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
             "bi-mcp/.env, or grant admin to BI_USER."
         )
 
-    if op_name == "rename":
-        with rename_lock() as slot:
-            return _set_camera(client, args, camera, op_name, payload, slot)
-    return _set_camera(client, args, camera, op_name, payload, None)
-
-
-def _fresh_camlist(client: BiClients) -> Any:
-    """camlist through a new session. A session that has renamed a camera keeps
-    seeing the old names, which would hide a collision with that rename."""
-    with client.fresh_admin_session() as fresh:
-        try:
-            return fresh.call("camlist")
-        except BiAuthFailed as e:
-            raise BiAdminAuthFailed(str(e)) from e
-
-
-def _set_camera(
-    client: BiClients,
-    args: dict,
-    camera: str,
-    op_name: str,
-    payload: dict[str, Any],
-    rename_slot: RenameSlot | None,
-) -> Any:
-    """Pre-read, write and verify one op. ``rename_slot`` is set for a rename,
-    which runs entirely under ``rename_lock()``."""
     # ----- Pre-read --------------------------------------------------------
     # For ops whose verify channel is camconfig (or where the previous value
     # is one of the camconfig-exposed fields), pre-read camconfig to capture
     # the previous value. For ops whose previous value lives only in camlist
-    # (rename, hide, manrec), pre-read camlist.
+    # (hide, manrec), pre-read camlist.
     previous: Any = None
     pre_camconfig: dict[str, Any] | None = None
     pre_camlist_row: dict[str, Any] | None = None
@@ -1622,22 +1586,12 @@ def _set_camera(
                     pre_read_key = _CAMCONFIG_READ_KEY.get(op_name, op_name)
                     previous = raw_pre.get(pre_read_key)
         elif op_name in _VERIFY_VIA_CAMLIST:
-            raw_pre = (
-                _fresh_camlist(client)
-                if op_name == "rename"
-                else client.admin_call("camlist")
-            )
-            if op_name == "rename" and not isinstance(raw_pre, list):
-                raise BiBadRequest(
-                    "bi_set_camera: camlist reply unreadable, so rename can't be "
-                    "checked for a name collision; refusing. Retry later."
-                )
+            raw_pre = client.admin_call("camlist")
             if isinstance(raw_pre, list):
                 for cam in raw_pre:
                     if isinstance(cam, dict) and cam.get("optionValue") == camera:
                         pre_camlist_row = cam
                         target_field = {
-                            "rename": "optionDisplay",
                             "hide": "hidden",
                             "manrec": "isManRec",
                         }[op_name]
@@ -1648,25 +1602,6 @@ def _set_camera(
                         f"bi_set_camera: camera {camera!r} not found in camlist. "
                         "Use bi_list_cameras to verify the short name."
                     )
-                if op_name == "rename":
-                    # BI accepts a duplicate long name, and live (2026-10-22)
-                    # renaming onto another camera's name wiped THAT camera's
-                    # registry key. Refuse before anything is written.
-                    wanted = payload["rename"].strip().casefold()
-                    for cam in raw_pre:
-                        if not isinstance(cam, dict) or cam.get("optionValue") == camera:
-                            continue
-                        names = (cam.get("optionDisplay"), cam.get("optionValue"))
-                        if any(
-                            isinstance(n, str) and n.strip().casefold() == wanted
-                            for n in names
-                        ):
-                            raise BiBadRequest(
-                                f"bi_set_camera: rename {payload['rename']!r} collides "
-                                f"with camera {cam.get('optionValue')!r}. BI accepts "
-                                "duplicate names and doing so destroyed the other "
-                                "camera's config; pick a unique name."
-                            )
         else:
             # reset / reboot — no meaningful "previous" value to capture for
             # revert (you can't un-reset). Pre-read camlist anyway so we know
@@ -1706,8 +1641,6 @@ def _set_camera(
             )
 
     # ----- Write -----------------------------------------------------------
-    if rename_slot is not None:
-        rename_slot.claim(camera, payload["rename"], raw_pre)
     raw = client.admin_call_raw("camconfig", camera=camera, **payload)
     if raw.get("result") == "fail":
         data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
@@ -1803,16 +1736,12 @@ def _set_camera(
     elif op_name in _VERIFY_VIA_CAMLIST:
         verify_method = "camlist"
         try:
-            new_value, row = _verify_camlist(client, camera, op_name)
-            if rename_slot is not None:
-                rename_slot.release_listed([row])
+            new_value, _row = _verify_camlist(client, camera, op_name)
         except BiError as e:  # any verify-side failure; write already accepted
             verify_inconclusive = e
         if verify_inconclusive is None:
-            want = payload.get("rename" if op_name == "rename" else op_name)
-            # For hide/manrec, the camlist field has a different name but the same
-            # truthiness. For rename, payload['rename'] is the new long name and
-            # the verify field is optionDisplay.
+            want = payload.get(op_name)
+            # The camlist field has a different name but the same truthiness.
             if want is not None and new_value != want:
                 verify_mismatch = (
                     f"op={op_name!r} sent {want!r} but post-read "
@@ -2215,7 +2144,7 @@ def register() -> None:
         description=(
             "Wrap BI `camconfig` set-half (manual § *camconfig*). Per-camera "
             "troubleshooting / state ops. Pass `camera` plus exactly ONE of: "
-            "`rename` (long name), `hide` (bool), `enable` (bool), `audio` "
+            "`hide` (bool), `enable` (bool), `audio` "
             "(bool, audio processing), `output` (bool, first DIO), `manrec` "
             "(bool, start/stop manual recording), `pause` (int -1..10 or name "
             "'off'/'indefinite'/'30s'/'5m'/'15m'/'30m'/'1h'/'2h'/'3h'/'5h'/"
@@ -2227,21 +2156,21 @@ def register() -> None:
             "Mandatory pre-read captures `previous` so callers can revert. "
             "Mandatory post-read verifies the change actually landed — per "
             "op via either camconfig (enable/audio/output/profile_lock/pause) "
-            "or camlist (rename/hide/manrec) or stream-transition sampling "
+            "or camlist (hide/manrec) or stream-transition sampling "
             "(reset/reboot). After an accepted write, a mismatch or failed "
             "post-read returns ok:true, verified:false + verify_error_kind "
             "with `previous` intact, never an error. "
             "**Footguns**: (1) BI silently accepts unknown camconfig fields "
             "and ignores them — schema enforces `additionalProperties:false` "
             "to catch typos. (2) `output` write reply echoes the PRE-write "
-            "value; verify uses a separate camconfig read. (3) `rename` "
-            "propagates async ~2-3s; verify includes retry. (4) `pause` "
+            "value; verify uses a separate camconfig read. (3) `pause` "
             "codes 1..10 are ADDITIVE — same code twice extends, doesn't "
-            "replace; use pause=0 to cancel. (5) `profile=-1` on an enabled "
+            "replace; use pause=0 to cancel. (4) `profile=-1` on an enabled "
             "camera is silently coerced to the current global; the only "
             "reliable way to clear a per-camera override is `enable=false` "
-            "(which auto-resets profile to -1). (6) `reboot` verify samples "
+            "(which auto-resets profile to -1). (5) `reboot` verify samples "
             "only ~10s; full settle takes ~75s — poll bi_list_cameras manually. "
+            "Cameras can't be renamed here: use the BI UI. "
             "REVERT changes before turn end unless the user asked for "
             "persistence. Requires BI_MCP_ALLOW_MUTATIONS=1."
         ),
@@ -2252,10 +2181,6 @@ def register() -> None:
                 "camera": {
                     "type": "string",
                     "description": "Camera short name (e.g. 'SecCam_3'). Required.",
-                },
-                "rename": {
-                    "type": "string",
-                    "description": "Change camera long name. Refused if it matches another camera's long or short name (BI accepts duplicates and that wiped the other camera's config). Verified via camlist.optionDisplay; async ~2-3s.",
                 },
                 "hide": {
                     "type": "boolean",
