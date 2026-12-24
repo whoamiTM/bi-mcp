@@ -612,6 +612,10 @@ def _classify_fail(resp: dict[str, Any], body: dict[str, Any] | None = None) -> 
     return None
 
 
+def _as_dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
 def _describe_reply(status: int, body: bytes) -> str:
     """A reply for an error message, with none of its text, headers included.
 
@@ -678,7 +682,7 @@ class BiClient:
         # Step 1 always returns result:"fail" + session. If it returns success
         # immediately, the server is in no-LAN-password mode and we're done.
         if step1.get("result") == "success":
-            self.login_data = step1.get("data", {})
+            self.login_data = _as_dict(step1.get("data"))
             self.session = step1.get("session")
             log.debug("Login: server accepted unauthenticated session")
             return self.login_data
@@ -700,7 +704,7 @@ class BiClient:
             raise BiAuthFailed(f"Blue Iris rejected login: {reason}")
 
         # login_data first: ensure_login() reads it unlocked once session is set.
-        self.login_data = step2.get("data", {})
+        self.login_data = _as_dict(step2.get("data"))
         self.session = sess
         log.info("Login successful; BI version=%s", self.login_data.get("version"))
         return self.login_data

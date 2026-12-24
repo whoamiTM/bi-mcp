@@ -362,7 +362,8 @@ held profile at all.
   the current one; same-profile calls are rejected because BI interprets
   them as "engage schedule hold")
 - Profile name — looked up in a new login, so a renamed or reordered profile
-  can't send the wrong one. It must match exactly one profile
+  can't send the wrong one. Case and padding are ignored, and text that could
+  mean more than one profile (two names, or a number and a name) is refused
 - `-1` — toggle schedule hold/run state (`status["lock"]`)
 
 The tool does a mandatory `bi_get_status` pre-read to capture

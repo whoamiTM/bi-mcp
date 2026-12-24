@@ -14,9 +14,10 @@ import time
 import httpx
 import pytest
 
-from bi_mcp import shapers
+from bi_mcp import cli, shapers
+from bi_mcp.cli import _parse_kv_args
 from bi_mcp.client import BiClient, BiClients, from_env
-from bi_mcp.errors import BiAuthFailed, BiBadRequest, BiError, BiUnreachable
+from bi_mcp.errors import BiAdminAuthFailed, BiAuthFailed, BiBadRequest, BiError, BiUnreachable
 from bi_mcp.tools import tools_explain_alert as ex
 from bi_mcp.tools import tools_mutations as tm
 from bi_mcp.tools.tools_alert_image import _tool_get_alert_image
@@ -137,19 +138,17 @@ def test_only_the_token_is_dropped_and_also_after_a_relogin(monkeypatch) -> None
 
 def test_alert_image_error_does_not_print_the_reply(monkeypatch) -> None:
     clients = _clients(_Server({}, lambda _b: {"result": "success", "x": "reply text"}), monkeypatch)
-    with pytest.raises(BiError, match="unexpected payload") as e:
+    with pytest.raises(BiError) as e:
         _tool_get_alert_image(clients, {"camera": "X"})
-    assert TOKEN not in str(e.value)
-    assert "reply text" not in str(e.value)
+    assert str(e.value) == "alertlist for X returned an unexpected payload: dict, not a list"
 
 
 def test_explain_alert_error_does_not_print_the_reply(monkeypatch) -> None:
     state = {"clipstats": {"camera": "X", "date": 1766000000, "path": "@1"}, "camlist": _camlist()}
     clients = _clients(_Server(state, lambda _b: {"result": "success", "x": "reply text"}), monkeypatch)
-    with pytest.raises(BiError, match="unexpected payload") as e:
+    with pytest.raises(BiError) as e:
         ex._tool_explain_alert_chain(clients, {"path": "@1", "camera": "X"})
-    assert TOKEN not in str(e.value)
-    assert "reply text" not in str(e.value)
+    assert str(e.value) == "alertlist for X returned an unexpected payload: dict, not a list"
 
 
 # --- (1) no write without a readable target ----------------------------------
@@ -492,7 +491,10 @@ def test_pause_that_landed_without_a_success_is_verified(monkeypatch) -> None:
 def test_export_without_success_is_not_ok(reply, extra) -> None:
     out = shapers.shape_export_result({**extra, **reply})
     assert out["ok"] is False
-    assert "mode='list' before exporting again" in out["reason"]
+    assert out["reason"] == (
+        "Blue Iris did not confirm this (no 'success' in its reply). Check mode='list' "
+        "before exporting again."
+    )
     # Kept: a queued job's path is needed to look it up.
     assert out.get("item") == {"path": "@1"} or out.get("items") == [{"path": "@1"}]
 
@@ -1043,29 +1045,6 @@ def test_trigger_and_ptz_need_exactly_one_camera(
 
 # --- second review, round 1 ---------------------------------------------------
 
-@pytest.mark.parametrize(
-    ("names", "asked"),
-    [
-        (["Inactive", "Home", "Away", "", ""], ""),
-        (["Inactive", "Home", "Away", " "], " "),
-        (["Inactive", "Home", "Away", "Away"], "Away"),
-        (["Inactive", "Home"], "Away"),
-    ],
-    ids=["blank", "space", "shared", "missing"],
-)
-def test_profile_name_must_match_exactly_one(monkeypatch, write_tools, names, asked) -> None:
-    server = _Server(_state())
-    server.profiles = names
-    clients = _clients(server, monkeypatch)
-    with pytest.raises(BiBadRequest) as e:
-        write_tools["bi_set_profile"](clients, {"profile": asked})
-    assert str(e.value) == (
-        f"Profile name {asked!r} doesn't match exactly one profile. Nothing was sent. Use "
-        f"the profile number instead. Available: {names!r}"
-    )
-    assert server.writes == []
-
-
 def test_unique_profile_name_still_works(monkeypatch, write_tools) -> None:
     server = _Server(_state())
     server.on_write = lambda b: _land(server, b) or {"result": "success"}
@@ -1123,8 +1102,6 @@ def test_unclear_reply_says_check_first(monkeypatch, write_tools, name) -> None:
     ],
 )
 def test_cli_keeps_text_arguments_as_text(tok, want) -> None:
-    from bi_mcp.cli import _parse_kv_args
-
     schema = {
         "properties": {
             "memo": {"type": "string"}, "camera": {"type": "string"},
@@ -1137,8 +1114,6 @@ def test_cli_keeps_text_arguments_as_text(tok, want) -> None:
 
 
 def test_cli_passes_the_tool_schema(monkeypatch, capsys) -> None:
-    from bi_mcp import cli
-
     # Not `from bi_mcp import tools`: test_mutation_gate leaves that name on a
     # reloaded copy, and the CLI reads this one.
     pkg = importlib.import_module("bi_mcp.tools")
@@ -1180,34 +1155,6 @@ def test_unreadable_profile_names_are_refused(monkeypatch, write_tools, names, a
     assert server.writes == []
 
 
-@pytest.mark.parametrize(
-    ("names", "asked", "sent"),
-    [
-        (["Inactive", "Day", "Night", "Away", "3"], "3", None),
-        (["Inactive", "Day", "Night", "3"], "3", 3),
-        (["Inactive", "Day", "Night", "Away"], "3", 3),
-        (["Inactive", "Day", "Night", "Away", "3"], 3, 3),
-    ],
-    ids=["other-profile", "same-profile", "no-such-name", "a-real-number"],
-)
-def test_number_that_is_also_a_profile_name(monkeypatch, write_tools, names, asked, sent) -> None:
-    server = _Server(_state())
-    server.on_write = lambda b: _land(server, b) or {"result": "success"}
-    server.profiles = names
-    clients = _clients(server, monkeypatch)
-    if sent is None:
-        with pytest.raises(BiBadRequest) as e:
-            write_tools["bi_set_profile"](clients, {"profile": asked})
-        assert str(e.value) == (
-            "'3' is both a profile number and the name of another profile. Nothing was "
-            f"sent. Use a name that isn't a number. Available: {names!r}"
-        )
-        assert server.writes == []
-    else:
-        write_tools["bi_set_profile"](clients, {"profile": asked})
-        assert server.writes[0]["profile"] == sent
-
-
 @pytest.mark.parametrize(("text", "code"), [("1", 1), ("-1", -1), ("0", 0), ("5m", 2)])
 def test_pause_code_may_come_as_text(text, code) -> None:
     assert tm._coerce_pause(text) == code
@@ -1237,3 +1184,120 @@ def test_only_the_last_read_back_is_judged(monkeypatch, op, cmd, stale, last) ->
     assert (out["ok"], out["verified"]) == (True, False)
     assert out["verify_error_kind"] == "verify_error"
     assert "new" not in out
+
+
+# --- second review, round 3 ---------------------------------------------------
+
+@pytest.mark.usefixtures("short_dip_window")
+@pytest.mark.parametrize("op", ALL_OPS, ids=lambda o: next(iter(o)))
+def test_camera_is_read_in_a_new_session_before_the_write(monkeypatch, op) -> None:
+    """The session that wrote last reads old values for 2-3 s."""
+    server = _Server(_state())
+    clients = _clients(server, monkeypatch)
+    shared = []
+    call = clients.read.call
+    monkeypatch.setattr(clients.read, "call", lambda cmd, **k: shared.append(cmd) or call(cmd, **k))
+    CAM(clients, {"camera": "X", **op})
+    assert shared == []
+    assert len(server.writes) == 1
+
+
+def test_wrong_admin_password_before_the_write_names_the_admin_settings(monkeypatch) -> None:
+    server = _Server(_state())
+    clients = _clients(server, monkeypatch)
+
+    @contextlib.contextmanager
+    def rejected():
+        c = BiClient("h", 81, "u", "p")
+        monkeypatch.setattr(c, "call", lambda *_a, **_k: (_ for _ in ()).throw(BiAuthFailed("no")))
+        yield c
+
+    monkeypatch.setattr(clients, "fresh_admin_session", rejected)
+    with pytest.raises(BiAdminAuthFailed):
+        CAM(clients, {"camera": "X", "audio": True})
+    assert server.writes == []
+
+
+@pytest.mark.parametrize("data", [None, [], "text"], ids=["null", "list", "text"])
+@pytest.mark.parametrize("first_step", [True, False], ids=["no-password", "password"])
+def test_login_without_account_data_does_not_crash(monkeypatch, data, first_step) -> None:
+    """A crash in the verify login lost the previous values of a sent write."""
+    c = BiClient("h", 81, "u", "p")
+    ok = {"result": "success", "session": TOKEN, "data": data}
+    replies = [ok] if first_step else [{"result": "fail", "session": TOKEN}, ok]
+    monkeypatch.setattr(c, "_post", lambda _body: replies.pop(0))
+    assert c.ensure_login() == {}
+    assert c.session == TOKEN
+
+
+@pytest.mark.parametrize("text", ["1_2", " 3", "3 ", "٣", "+3", "1.0", ""])
+def test_cli_converts_only_plain_numbers(text) -> None:
+    schema = {"properties": {"preset": {"type": "integer"}}}
+    assert _parse_kv_args([f"--preset={text}"], schema) == {"preset": text}
+
+
+@pytest.mark.parametrize("argv", [["--preset=3", "--preset=4"], ["--raw", "--raw=false"]])
+def test_cli_refuses_a_repeated_argument(monkeypatch, capsys, argv) -> None:
+    pkg = importlib.import_module("bi_mcp.tools")
+    ran = []
+    monkeypatch.setitem(pkg.TOOLS, "bi_fake", lambda *_a: ran.append(1))
+    monkeypatch.setitem(pkg.TOOL_SCHEMAS, "bi_fake", {})
+    monkeypatch.setattr(cli, "from_env", lambda: None)
+    monkeypatch.setattr(cli, "load_dotenv", lambda: None)
+    monkeypatch.setattr(cli, "setup_logging", lambda: None)
+    assert cli.cli_main(["bi_fake", *argv]) == 1
+    name = argv[0][2:].partition("=")[0]
+    assert json.loads(capsys.readouterr().err)["error"] == f"--{name} is given more than once."
+    assert ran == []
+
+
+@pytest.mark.parametrize(
+    ("named", "asked", "want"),
+    [
+        ({3: "3", 5: "3"}, "3", None),
+        ({5: "3"}, "3", None),
+        ({5: " 3 "}, "3", None),
+        ({3: "3"}, "3", 3),
+        ({}, "3", 3),
+        ({}, " 3 ", 3),
+        ({3: "3", 5: "3"}, 3, 3),  # an integer is never a name
+        ({4: "-1"}, "-1", None),
+        ({4: "-1"}, -1, -1),
+        ({}, "-1", -1),
+        ({4: "", 5: ""}, "", None),
+        ({4: " "}, " ", None),
+        ({4: "Away", 5: "Away"}, "Away", None),
+        ({4: "Away", 5: "away"}, "Away", None),
+        ({4: "Away", 5: "Away "}, "Away", None),
+        ({4: "Away"}, " away", 4),
+        ({4: "2024"}, "2024", 4),
+        ({}, "2024", None),
+        ({}, "--1", None),
+        ({}, "²", None),
+    ],
+)
+def test_profile_with_more_than_one_reading_is_never_sent(
+    monkeypatch, write_tools, named, asked, want
+) -> None:
+    server = _Server(_state())
+    server.on_write = lambda b: _land(server, b) or {"result": "success"}
+    server.profiles = [named.get(i, f"P{i}") for i in range(8)]
+    clients = _clients(server, monkeypatch)
+    with contextlib.nullcontext() if want is not None else pytest.raises(BiBadRequest):
+        write_tools["bi_set_profile"](clients, {"profile": asked})
+    assert [w["profile"] for w in server.writes] == ([] if want is None else [want])
+
+
+@pytest.mark.parametrize(
+    ("names", "asked", "could"),
+    [(["Off", "3", "Day", "Night"], "3", "[1, 3]"), (["Off", "Day"], "Away", "none")],
+    ids=["ambiguous", "missing"],
+)
+def test_profile_text_message(names, asked, could) -> None:
+    with pytest.raises(BiBadRequest) as e:
+        tm._profile_from_text(asked, names)
+    assert str(e.value) == (
+        f"'profile' {asked!r} must mean exactly one profile, but could mean {could}. Nothing "
+        "was sent. Use a name no other profile shares, or the number as an integer. "
+        f"Available: {names!r}"
+    )

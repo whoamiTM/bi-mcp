@@ -8,6 +8,7 @@ Stub clients only; nothing here talks to Blue Iris.
 from __future__ import annotations
 
 import contextlib
+from types import SimpleNamespace
 
 import pytest
 
@@ -58,7 +59,7 @@ class _Stub:
 
     @contextlib.contextmanager
     def fresh_admin_session(self):
-        yield None
+        yield SimpleNamespace(call=self.admin_call, ensure_login=lambda: self.login_data)
 
     def verify_call(self, _fresh, cmd, **kw):
         if isinstance(self.post, Exception):

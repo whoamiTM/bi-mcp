@@ -18,9 +18,10 @@ Operating rules (see AGENTS.md § Mutation patterns):
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import re
-from typing import Any
+from typing import Any, Iterator
 
 import jsonschema
 
@@ -32,6 +33,7 @@ from ..client import (
     is_terminal_status_message,
 )
 from ..errors import (
+    BiAdminAuthFailed,
     BiAuthFailed,
     BiBadRequest,
     BiError,
@@ -62,6 +64,19 @@ _WRITE_CONTRACT = (
     "reboot Blue Iris accepted, where missing the stream drop is normal). In all "
     "of these cases re-read the state before sending anything again. "
 )
+
+
+@contextlib.contextmanager
+def _fresh_admin(client: BiClients) -> Iterator[Any]:
+    """A new admin session for what is read before a write. The session that
+    wrote last can read old values for 2-3 s (see fresh_admin_session)."""
+    try:
+        with client.fresh_admin_session() as fresh:
+            yield fresh
+    except BiAdminAuthFailed:
+        raise
+    except BiAuthFailed as e:
+        raise BiAdminAuthFailed(str(e)) from e
 
 
 def _is_int(value: Any) -> bool:
@@ -327,7 +342,7 @@ def _tool_set_ptz_preset(client: BiClients, args: dict) -> Any:
 def _current_profiles(client: BiClients) -> list[Any]:
     """The profile names, by number, from a new login. The ones from the first
     login go stale when profiles are renamed or reordered."""
-    with client.fresh_admin_session() as fresh:
+    with _fresh_admin(client) as fresh:
         names = fresh.ensure_login().get("profiles")
     if not isinstance(names, list) or not names:
         raise BiError(
@@ -335,6 +350,22 @@ def _current_profiles(client: BiClients) -> list[Any]:
             "was sent. Retry once Blue Iris is responsive."
         )
     return names
+
+
+def _profile_from_text(text: str, names: list[Any]) -> int:
+    """The one number `text` can mean. Collects every reading, as a number, as -1
+    and as each profile's name (ignoring case and padding), before choosing."""
+    key = text.strip().casefold()
+    readings = {n for n in range(-1, 8) if key == str(n)}
+    if key:
+        readings |= {i for i, name in enumerate(names) if str(name).strip().casefold() == key}
+    if len(readings) != 1:
+        raise BiBadRequest(
+            f"'profile' {text!r} must mean exactly one profile, but could mean "
+            f"{sorted(readings) or 'none'}. Nothing was sent. Use a name no other "
+            f"profile shares, or the number as an integer. Available: {names!r}"
+        )
+    return readings.pop()
 
 
 @log_tool_usage("bi_set_profile")
@@ -366,35 +397,14 @@ def _tool_set_profile(client: BiClients, args: dict) -> Any:
             "BI_ADMIN_PASS in bi-mcp/.env, or grant admin to BI_USER."
         )
 
-    if not (_is_int(profile) or isinstance(profile, str)):
+    if _is_int(profile):
+        profile_num = profile
+    elif isinstance(profile, str):
+        profile_num = _profile_from_text(profile, _current_profiles(client))
+    else:
         raise BiBadRequest(
             f"'profile' must be -1, 0..7, or a profile name (got {profile!r})"
         )
-    profile_num: int
-    if _is_int(profile) or (isinstance(profile, str) and profile.lstrip("-").isdigit()):
-        try:
-            profile_num = int(profile)
-        except ValueError as e:
-            # e.g. "--1" or "²": pass the isdigit() screen but not int().
-            raise BiBadRequest(
-                f"'profile' must be -1, 0..7, or a profile name (got {profile!r})"
-            ) from e
-        if isinstance(profile, str):
-            names = _current_profiles(client)
-            if profile in names and names.index(profile) != profile_num:
-                raise BiBadRequest(
-                    f"{profile!r} is both a profile number and the name of another "
-                    "profile. Nothing was sent. Use a name that isn't a number. "
-                    f"Available: {names!r}"
-                )
-    else:
-        names = _current_profiles(client)
-        if names.count(profile) != 1 or not str(profile).strip():
-            raise BiBadRequest(
-                f"Profile name {profile!r} doesn't match exactly one profile. Nothing was "
-                f"sent. Use the profile number instead. Available: {names!r}"
-            )
-        profile_num = names.index(profile)
 
     if not (-1 <= profile_num <= 7):
         raise BiBadRequest(
@@ -405,7 +415,8 @@ def _tool_set_profile(client: BiClients, args: dict) -> Any:
     # `previous_profile` AND `previous_lock` to revert (BI's `status` has
     # two state axes that can both change); (b) we refuse no-op same-profile
     # calls before they enter hold-toggle territory by accident.
-    pre = client.call("status")
+    with _fresh_admin(client) as fresh:
+        pre = fresh.call("status")
     pre = pre if isinstance(pre, dict) else {}
     previous_profile = pre.get("profile")
     # `lock` comes back as either an int or a string from BI (depends on
@@ -1701,9 +1712,14 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
     pre_override: dict[str, Any] = {"profile": None, "lock": None}
     pre_camlist_row: dict[str, Any] | None = None
     try:
-        pre_camlist_row = _find_camera(client.admin_call("camlist"), camera)
+        with _fresh_admin(client) as fresh:
+            pre_camlist_row = _find_camera(fresh.call("camlist"), camera)
+            raw_pre = (
+                fresh.call("camconfig", camera=camera)
+                if op_name in _VERIFY_VIA_CAMCONFIG
+                else None
+            )
         if op_name in _VERIFY_VIA_CAMCONFIG:
-            raw_pre = client.admin_call("camconfig", camera=camera)
             if isinstance(raw_pre, dict):
                 pre_camconfig = raw_pre
                 pre_lock_raw = raw_pre.get("lock")
@@ -2155,7 +2171,7 @@ def register() -> None:
         _tool_set_profile,
         description=(
             "Switch the active global profile. Accepts: profile number (0-7), "
-            "profile name (resolved against bi_get_session profiles[]), or -1 "
+            "profile name (looked up in a new login, not a saved list), or -1 "
             "to toggle schedule hold/run. Mandatory pre-read of `status` captures "
             "{previous_profile, previous_lock}; mandatory post-read verifies "
             "the change actually landed. Same-profile calls (profile==current) "

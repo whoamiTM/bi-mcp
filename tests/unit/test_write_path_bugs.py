@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import threading
 import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -63,7 +64,7 @@ class _Cam:
 
     @contextlib.contextmanager
     def fresh_admin_session(self):
-        yield self
+        yield SimpleNamespace(call=self.admin_call)
 
     def verify_call(self, _fresh, cmd, **kw):
         post = self.posts.pop(0) if len(self.posts) > 1 else self.posts[0]

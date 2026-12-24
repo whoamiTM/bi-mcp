@@ -12,13 +12,14 @@ matches one-to-one with what Claude sees.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from typing import Any
 
 from dotenv import load_dotenv
 
 from .client import from_env
-from .errors import BiError
+from .errors import BiBadRequest, BiError
 from .logging_setup import setup_logging
 
 # Note: `bi_mcp.tools` is imported lazily inside cli_main() after load_dotenv()
@@ -34,19 +35,18 @@ def _parse_kv_args(argv: list[str], schema: dict[str, Any]) -> dict[str, Any]:
     for tok in argv:
         if tok.startswith("--"):
             tok = tok[2:]
-        if "=" not in tok:
-            out[tok] = True
+        k, has_value, v = tok.partition("=")
+        if k in out:
+            raise BiBadRequest(f"--{k} is given more than once.")
+        if not has_value:
+            out[k] = True
             continue
-        k, v = tok.split("=", 1)
         if "string" in props.get(k, {}).get("type", ()):
             out[k] = v
         elif v.lower() in ("true", "false"):
             out[k] = v.lower() == "true"
-        else:
-            try:
-                out[k] = int(v)
-            except ValueError:
-                out[k] = v
+        else:  # int() alone would also take "1_2" and " 3"
+            out[k] = int(v) if re.fullmatch(r"-?[0-9]+", v) else v
     return out
 
 
@@ -144,8 +144,8 @@ def cli_main(argv: list[str]) -> int:
         print("run with --list to see available tools", file=sys.stderr)
         return 1
 
-    args = _parse_kv_args(argv[1:], TOOL_SCHEMAS.get(tool_name, {}))
     try:
+        args = _parse_kv_args(argv[1:], TOOL_SCHEMAS.get(tool_name, {}))
         client = from_env()
         result = TOOLS[tool_name](client, args)
         print(json.dumps(result, indent=2, default=str))
