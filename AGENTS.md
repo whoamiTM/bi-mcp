@@ -361,7 +361,8 @@ held profile at all.
 - Profile number `0-7` — switch to that profile (requires it to differ from
   the current one; same-profile calls are rejected because BI interprets
   them as "engage schedule hold")
-- Profile name — resolved against `bi_get_session().profiles[]`
+- Profile name — looked up in a new login, so a renamed or reordered profile
+  can't send the wrong one. It must match exactly one profile
 - `-1` — toggle schedule hold/run state (`status["lock"]`)
 
 The tool does a mandatory `bi_get_status` pre-read to capture

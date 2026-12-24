@@ -375,8 +375,10 @@ def _fresh_pair(monkeypatch: pytest.MonkeyPatch) -> BiClients:
 
 def test_set_profile_by_name_logs_in_for_the_profile_list(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BI_MCP_ALLOW_MUTATIONS", "1")
+    read = _fresh_pair(monkeypatch).read
+    pair = BiClients(read, BiClient(host="test", port=81, user="admin", password="p"))
     with pytest.raises(BiBadRequest, match="Day"):
-        _tool_set_profile(_fresh_pair(monkeypatch), {"profile": "NoSuchProfile"})
+        _tool_set_profile(pair, {"profile": "NoSuchProfile"})
 
 
 def test_cli_check_logs_in_and_reports_the_version(

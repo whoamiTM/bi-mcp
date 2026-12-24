@@ -19,6 +19,7 @@ Operating rules (see AGENTS.md § Mutation patterns):
 from __future__ import annotations
 
 import functools
+import re
 from typing import Any
 
 import jsonschema
@@ -323,6 +324,19 @@ def _tool_set_ptz_preset(client: BiClients, args: dict) -> Any:
 # ---------------------------------------------------------------------------
 
 
+def _current_profiles(client: BiClients) -> list[Any]:
+    """The profile names, by number, from a new login. The ones from the first
+    login go stale when profiles are renamed or reordered."""
+    with client.fresh_admin_session() as fresh:
+        names = fresh.ensure_login().get("profiles")
+    if not isinstance(names, list) or not names:
+        raise BiError(
+            "bi_set_profile refused: the profile names could not be read. Nothing "
+            "was sent. Retry once Blue Iris is responsive."
+        )
+    return names
+
+
 @log_tool_usage("bi_set_profile")
 def _tool_set_profile(client: BiClients, args: dict) -> Any:
     _require_mutations()
@@ -342,6 +356,20 @@ def _tool_set_profile(client: BiClients, args: dict) -> Any:
     #   * profile=-1 → toggle hold/run state. With lock=0 → lock=1, vice versa.
     # Profiles are addressed by *number*, not by name, at the JSON level; we
     # accept names too for ergonomics and resolve them via the login data.
+    # BI gates the `status` write path (profile set) behind admin. Route
+    # through admin so the fresh-process lazy-probe works.
+    if client.resolve_admin() is None:
+        from ..errors import BiAdminRequired
+        raise BiAdminRequired(
+            "bi_set_profile requires admin Blue Iris credentials; the "
+            "`status` write path is gated behind admin. Set BI_ADMIN_USER/"
+            "BI_ADMIN_PASS in bi-mcp/.env, or grant admin to BI_USER."
+        )
+
+    if not (_is_int(profile) or isinstance(profile, str)):
+        raise BiBadRequest(
+            f"'profile' must be -1, 0..7, or a profile name (got {profile!r})"
+        )
     profile_num: int
     if _is_int(profile) or (isinstance(profile, str) and profile.lstrip("-").isdigit()):
         try:
@@ -351,32 +379,26 @@ def _tool_set_profile(client: BiClients, args: dict) -> Any:
             raise BiBadRequest(
                 f"'profile' must be -1, 0..7, or a profile name (got {profile!r})"
             ) from e
+        if isinstance(profile, str):
+            names = _current_profiles(client)
+            if profile in names and names.index(profile) != profile_num:
+                raise BiBadRequest(
+                    f"{profile!r} is both a profile number and the name of another "
+                    "profile. Nothing was sent. Use a name that isn't a number. "
+                    f"Available: {names!r}"
+                )
     else:
-        if not client.login_data:
-            client.ensure_login()
-        profiles = (client.login_data or {}).get("profiles") or []
-        if not isinstance(profiles, list):
-            profiles = []
-        if profiles.count(profile) != 1 or not str(profile).strip():
+        names = _current_profiles(client)
+        if names.count(profile) != 1 or not str(profile).strip():
             raise BiBadRequest(
                 f"Profile name {profile!r} doesn't match exactly one profile. Nothing was "
-                f"sent. Use the profile number instead. Available: {profiles!r}"
+                f"sent. Use the profile number instead. Available: {names!r}"
             )
-        profile_num = profiles.index(profile)
+        profile_num = names.index(profile)
 
     if not (-1 <= profile_num <= 7):
         raise BiBadRequest(
             f"'profile' must be -1 or 0..7 (got {profile_num})"
-        )
-
-    # BI gates the `status` write path (profile set) behind admin. Route
-    # through admin so the fresh-process lazy-probe works.
-    if client.resolve_admin() is None:
-        from ..errors import BiAdminRequired
-        raise BiAdminRequired(
-            "bi_set_profile requires admin Blue Iris credentials; the "
-            "`status` write path is gated behind admin. Set BI_ADMIN_USER/"
-            "BI_ADMIN_PASS in bi-mcp/.env, or grant admin to BI_USER."
         )
 
     # MANDATORY pre-read. Two things depend on it: (a) the agent needs both
@@ -1267,6 +1289,8 @@ def _coerce_pause(value: Any) -> int:
 
     Raises BiBadRequest on invalid input.
     """
+    if isinstance(value, str) and re.fullmatch(r"-?[0-9]+", value):
+        value = int(value)  # the CLI passes text
     if isinstance(value, bool):
         # bool is a subclass of int in Python — refuse it explicitly so
         # `pause=True` doesn't quietly become pause=1 (add 30s).
@@ -1452,6 +1476,7 @@ def _verify_camconfig(
             if delay > 0:
                 time.sleep(delay)
             post = client.verify_call(fresh, "camconfig", camera=camera)
+            last_post = last_value = None  # an earlier read may be stale
             if not isinstance(post, dict):
                 continue
             last_post = post
@@ -1507,6 +1532,7 @@ def _verify_camlist(
             if delay > 0:
                 time.sleep(delay)
             raw = client.verify_call(fresh, "camlist")
+            last_row = last_value = None  # an earlier read may be stale
             if not isinstance(raw, list):
                 continue
             for cam in raw:

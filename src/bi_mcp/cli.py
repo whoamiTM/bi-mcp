@@ -38,7 +38,7 @@ def _parse_kv_args(argv: list[str], schema: dict[str, Any]) -> dict[str, Any]:
             out[tok] = True
             continue
         k, v = tok.split("=", 1)
-        if props.get(k, {}).get("type") == "string":
+        if "string" in props.get(k, {}).get("type", ()):
             out[k] = v
         elif v.lower() in ("true", "false"):
             out[k] = v.lower() == "true"

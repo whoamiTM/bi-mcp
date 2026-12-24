@@ -7,6 +7,7 @@ Fakes only; nothing here talks to Blue Iris.
 from __future__ import annotations
 
 import contextlib
+import importlib
 import json
 import time
 
@@ -41,6 +42,7 @@ class _Server:
         self.state = state
         self.on_write = on_write or (lambda _body: {"result": "success"})
         self.writes: list[dict] = []
+        self.profiles: object = []  # what a new login reports
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
@@ -66,7 +68,9 @@ def _clients(server, monkeypatch) -> BiClients:
 
     @contextlib.contextmanager
     def fresh():
-        yield client()
+        c = client()
+        c.login_data["profiles"] = getattr(server, "profiles", [])
+        yield c
 
     monkeypatch.setattr(pair, "fresh_admin_session", fresh)
     return pair
@@ -1051,8 +1055,8 @@ def test_trigger_and_ptz_need_exactly_one_camera(
 )
 def test_profile_name_must_match_exactly_one(monkeypatch, write_tools, names, asked) -> None:
     server = _Server(_state())
+    server.profiles = names
     clients = _clients(server, monkeypatch)
-    clients.read.login_data["profiles"] = names
     with pytest.raises(BiBadRequest) as e:
         write_tools["bi_set_profile"](clients, {"profile": asked})
     assert str(e.value) == (
@@ -1065,8 +1069,8 @@ def test_profile_name_must_match_exactly_one(monkeypatch, write_tools, names, as
 def test_unique_profile_name_still_works(monkeypatch, write_tools) -> None:
     server = _Server(_state())
     server.on_write = lambda b: _land(server, b) or {"result": "success"}
+    server.profiles = ["Inactive", "Home", "Away", "", ""]
     clients = _clients(server, monkeypatch)
-    clients.read.login_data["profiles"] = ["Inactive", "Home", "Away", "", ""]
     assert write_tools["bi_set_profile"](clients, {"profile": "Away"})["verified"] is True
     assert server.writes[0]["profile"] == 2
 
@@ -1112,7 +1116,8 @@ def test_unclear_reply_says_check_first(monkeypatch, write_tools, name) -> None:
         ("--preset=3", 3),
         ("--raw=true", True),
         ("--raw", True),
-        ("--profile=2", 2),
+        ("--profile=2", "2"),
+        ("--profile=true", "true"),
         ("--profile=Away", "Away"),
         ("--unknown=5", 5),
     ],
@@ -1133,8 +1138,10 @@ def test_cli_keeps_text_arguments_as_text(tok, want) -> None:
 
 def test_cli_passes_the_tool_schema(monkeypatch, capsys) -> None:
     from bi_mcp import cli
-    from bi_mcp import tools as pkg
 
+    # Not `from bi_mcp import tools`: test_mutation_gate leaves that name on a
+    # reloaded copy, and the CLI reads this one.
+    pkg = importlib.import_module("bi_mcp.tools")
     seen = {}
     schema = {"properties": {"camera": {"type": "string"}, "limit": {"type": "integer"}}}
     monkeypatch.setitem(pkg.TOOLS, "bi_fake", lambda _c, args: seen.update(args))
@@ -1144,3 +1151,89 @@ def test_cli_passes_the_tool_schema(monkeypatch, capsys) -> None:
     monkeypatch.setattr(cli, "setup_logging", lambda: None)
     assert cli.cli_main(["bi_fake", "--camera=101", "--limit=5"]) == 0
     assert seen == {"camera": "101", "limit": 5}
+
+
+# --- second review, round 2 ---------------------------------------------------
+
+def test_profile_name_is_looked_up_in_a_new_login(monkeypatch, write_tools) -> None:
+    """The names from the first login go stale when profiles are reordered."""
+    server = _Server(_state())
+    server.on_write = lambda b: _land(server, b) or {"result": "success"}
+    server.profiles = ["Inactive", "Day", "Away", "Night"]
+    clients = _clients(server, monkeypatch)
+    clients.read.login_data["profiles"] = ["Inactive", "Day", "Night", "Away"]
+    write_tools["bi_set_profile"](clients, {"profile": "Night"})
+    assert server.writes[0]["profile"] == 3
+
+
+@pytest.mark.parametrize("asked", ["Night", "2"])
+@pytest.mark.parametrize("names", [None, [], "Night"], ids=["none", "empty", "text"])
+def test_unreadable_profile_names_are_refused(monkeypatch, write_tools, names, asked) -> None:
+    server = _Server(_state())
+    server.profiles = names
+    with pytest.raises(BiError) as e:
+        write_tools["bi_set_profile"](_clients(server, monkeypatch), {"profile": asked})
+    assert str(e.value) == (
+        "bi_set_profile refused: the profile names could not be read. Nothing was sent. "
+        f"{RETRY}"
+    )
+    assert server.writes == []
+
+
+@pytest.mark.parametrize(
+    ("names", "asked", "sent"),
+    [
+        (["Inactive", "Day", "Night", "Away", "3"], "3", None),
+        (["Inactive", "Day", "Night", "3"], "3", 3),
+        (["Inactive", "Day", "Night", "Away"], "3", 3),
+        (["Inactive", "Day", "Night", "Away", "3"], 3, 3),
+    ],
+    ids=["other-profile", "same-profile", "no-such-name", "a-real-number"],
+)
+def test_number_that_is_also_a_profile_name(monkeypatch, write_tools, names, asked, sent) -> None:
+    server = _Server(_state())
+    server.on_write = lambda b: _land(server, b) or {"result": "success"}
+    server.profiles = names
+    clients = _clients(server, monkeypatch)
+    if sent is None:
+        with pytest.raises(BiBadRequest) as e:
+            write_tools["bi_set_profile"](clients, {"profile": asked})
+        assert str(e.value) == (
+            "'3' is both a profile number and the name of another profile. Nothing was "
+            f"sent. Use a name that isn't a number. Available: {names!r}"
+        )
+        assert server.writes == []
+    else:
+        write_tools["bi_set_profile"](clients, {"profile": asked})
+        assert server.writes[0]["profile"] == sent
+
+
+@pytest.mark.parametrize(("text", "code"), [("1", 1), ("-1", -1), ("0", 0), ("5m", 2)])
+def test_pause_code_may_come_as_text(text, code) -> None:
+    assert tm._coerce_pause(text) == code
+
+
+@pytest.mark.parametrize("last", [{"error": 1}, [], None, "text"])
+@pytest.mark.parametrize(
+    ("op", "cmd", "stale"),
+    [
+        ({"hide": True}, "camlist", _camlist()),
+        ({"pause": 2}, "camconfig", CAMCONFIG),
+        ({"audio": True}, "camconfig", CAMCONFIG),
+    ],
+    ids=["hide", "pause", "audio"],
+)
+def test_only_the_last_read_back_is_judged(monkeypatch, op, cmd, stale, last) -> None:
+    server = _Server(_state())
+    reads = [stale]
+
+    def handler(request):
+        body = json.loads(request.content)
+        if server.writes and body["cmd"] == cmd:
+            server.state[cmd] = reads.pop(0) if reads else last
+        return server(request)
+
+    out = CAM(_clients(handler, monkeypatch), {"camera": "X", **op})
+    assert (out["ok"], out["verified"]) == (True, False)
+    assert out["verify_error_kind"] == "verify_error"
+    assert "new" not in out
