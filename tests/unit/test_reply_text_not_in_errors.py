@@ -7,14 +7,17 @@ Fakes only; nothing here talks to Blue Iris.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import socket
+import threading
 import traceback
 
 import httpx
 import pytest
 
 from bi_mcp.client import BiClient
-from bi_mcp.errors import BiBadRequest, BiError
+from bi_mcp.errors import BiBadRequest, BiError, BiNotFound, BiUnreachable
 
 TOKEN = "f00dfacef00dfacef00dfacef00dface"
 
@@ -116,3 +119,55 @@ def test_image_http_error(status) -> None:
     _assert_message(
         e.value, f"Blue Iris returned HTTP {status} (text/plain, {len(body)} bytes) on /image/cam"
     )
+
+
+def test_not_found_on_json() -> None:
+    with pytest.raises(BiNotFound) as e:
+        _client(_reply(404, TOKEN.encode()))._post({"cmd": "login"})
+    _assert_message(e.value, "Blue Iris HTTP 404 on /json — is the web server enabled?")
+
+
+def test_image_not_found() -> None:
+    c = _client(_reply(404, TOKEN.encode()))
+    c.session = TOKEN
+    with pytest.raises(BiNotFound) as e:
+        c.get_bytes("/image/cam")
+    _assert_message(e.value, "Blue Iris HTTP 404 on /image/cam")
+
+
+@contextlib.contextmanager
+def _raw_server(reply: bytes):
+    """Sends `reply` as is. MockTransport skips the HTTP parser, whose errors
+    quote the bytes they reject."""
+    with socket.create_server(("127.0.0.1", 0)) as srv:
+        srv.settimeout(5)
+
+        def serve() -> None:
+            conn, _ = srv.accept()
+            with conn:
+                conn.recv(65536)
+                conn.sendall(reply)
+
+        t = threading.Thread(target=serve, daemon=True)
+        t.start()
+        yield srv.getsockname()[1]
+        t.join(5)
+
+
+@pytest.mark.parametrize("path", ["json", "image"])
+@pytest.mark.parametrize(
+    "reply",
+    [
+        b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{"session":"%s"}\r\n',
+        b'{"session":"%s"}\r\n\r\n',
+        b"HTTP/1.1 200 OK\r\nbad header %s\r\n\r\n",
+    ],
+    ids=["bad-chunk", "no-status-line", "bad-header"],
+)
+def test_reply_that_is_not_valid_http(reply, path) -> None:
+    with _raw_server(reply % TOKEN.encode()) as port:
+        c = BiClient("127.0.0.1", port, "u", "p")
+        c.session = TOKEN
+        with contextlib.closing(c), pytest.raises(BiUnreachable) as e:
+            c._post({"cmd": "login"}) if path == "json" else c.get_bytes("/image/cam")
+    _assert_message(e.value, "HTTP error talking to Blue Iris: RemoteProtocolError")

@@ -846,7 +846,8 @@ class BiClient:
         except httpx.TimeoutException as e:
             raise BiUnreachable(f"Blue Iris at {self.host}:{self.port} timed out: {e}") from e
         except httpx.HTTPError as e:
-            raise BiUnreachable(f"HTTP error talking to Blue Iris: {e}") from e
+            # Not {e}, nor chained: a protocol error quotes the reply (session token).
+            raise BiUnreachable(f"HTTP error talking to Blue Iris: {type(e).__name__}") from None
         return r.content, r.headers.get("content-type", ""), r.status_code
 
     def close(self) -> None:
@@ -862,7 +863,8 @@ class BiClient:
         except httpx.TimeoutException as e:
             raise BiUnreachable(f"Blue Iris at {self.host}:{self.port} timed out: {e}") from e
         except httpx.HTTPError as e:
-            raise BiUnreachable(f"HTTP error talking to Blue Iris: {e}") from e
+            # Not {e}, nor chained: a protocol error quotes the reply (session token).
+            raise BiUnreachable(f"HTTP error talking to Blue Iris: {type(e).__name__}") from None
 
         got = _describe_reply(r.status_code, r.headers.get("content-type", ""), r.content)
         if r.status_code >= 500:
