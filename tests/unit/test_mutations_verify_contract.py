@@ -48,6 +48,8 @@ class _Stub:
     def admin_call(self, cmd, **kw):
         if self.admin_call_exc is not None:
             raise self.admin_call_exc
+        if cmd == "camlist" and not isinstance(self.pre, list):
+            return [{"optionValue": n} for n in ("X", "SecCam_1")]
         return self.pre
 
     def admin_call_raw(self, cmd, **kw):

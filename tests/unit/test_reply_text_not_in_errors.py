@@ -219,8 +219,12 @@ def test_errors_only_use_approved_values() -> None:
     def scan(node: ast.AST, allowed: set[str]) -> None:
         nonlocal raises
         if isinstance(node, ast.ExceptHandler) and node.type is not None:
-            # No reply was read yet, so these two can't quote one.
-            if ast.unparse(node.type) in ("httpx.ConnectError", "httpx.TimeoutException"):
+            # No reply was read yet, so these can't quote one.
+            if ast.unparse(node.type) in (
+                "httpx.ConnectError",
+                "(httpx.ConnectTimeout, httpx.PoolTimeout)",
+                "httpx.TimeoutException",
+            ):
                 allowed = allowed | {"e"}
         if isinstance(node, ast.Raise) and node.exc is not None:
             raises += 1

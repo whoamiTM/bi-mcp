@@ -49,6 +49,10 @@ def _require_mutations() -> None:
         )
 
 
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _send_write(send: Any, cmd: str, **payload: Any) -> tuple[dict[str, Any], str | None]:
     """Send a write. Returns ``(reply, None)``, or ``({}, why)`` if the reply
     was lost: the write may have run, so the caller must still verify it and
@@ -341,13 +345,8 @@ def _tool_set_profile(client: BiClients, args: dict) -> Any:
     # two state axes that can both change); (b) we refuse no-op same-profile
     # calls before they enter hold-toggle territory by accident.
     pre = client.call("status")
-    if not isinstance(pre, dict) or "profile" not in pre:
-        raise BiError(
-            "bi_set_profile pre-read of `status` returned no `profile` field. "
-            "Refusing to mutate global profile state without a reliable revert "
-            "target. Re-run after Blue Iris is responsive."
-        )
-    previous_profile = pre["profile"]
+    pre = pre if isinstance(pre, dict) else {}
+    previous_profile = pre.get("profile")
     # `lock` comes back as either an int or a string from BI (depends on
     # the cmd path). Normalize to int for comparison.
     pre_lock_raw = pre.get("lock")
@@ -355,6 +354,12 @@ def _tool_set_profile(client: BiClients, args: dict) -> Any:
         previous_lock = int(pre_lock_raw) if pre_lock_raw is not None else None
     except (TypeError, ValueError):
         previous_lock = None
+    if not _is_int(previous_profile) or previous_lock is None:
+        raise BiError(
+            "bi_set_profile refused: the current profile and lock could not be "
+            "read, so the change could be neither verified nor undone. Nothing "
+            "was sent. Retry once Blue Iris is responsive."
+        )
 
     # Refuse the BI "send same profile to engage hold" footgun. The agent
     # almost never intends this, and there is no clean revert from the
@@ -367,17 +372,6 @@ def _tool_set_profile(client: BiClients, args: dict) -> Any:
             f"'engage schedule hold' — refusing to fire this no-op-that-becomes-hold "
             f"silently. To toggle hold/run, call with profile=-1. To verify the "
             f"current profile, use bi_get_status."
-        )
-
-    # A -1 toggle can only be verified (and reverted) against a known
-    # previous lock. Refuse BEFORE writing rather than fire a toggle whose
-    # verify is guaranteed to fail — a "did not land" there invites a
-    # retry, i.e. a second toggle.
-    if profile_num == -1 and previous_lock is None:
-        raise BiError(
-            f"bi_set_profile profile=-1 refused: pre-read `status` returned no "
-            f"usable `lock` (got {pre_lock_raw!r}), so the hold/run toggle "
-            "could neither be verified nor reverted. Nothing was sent."
         )
 
     raw, lost = _send_write(client.admin_call_raw, "status", profile=profile_num)
@@ -414,9 +408,14 @@ def _tool_set_profile(client: BiClients, args: dict) -> Any:
             actual_lock = int(actual_lock_raw) if actual_lock_raw is not None else None
         except (TypeError, ValueError):
             actual_lock = None
-        if profile_num == -1:
+        if not _is_int(actual_profile) or actual_lock is None:
+            actual_profile = None
+            verified = False
+            verify_error_kind = "verify_error"
+            verify_error = "the read-back had no usable profile and lock."
+        elif profile_num == -1:
             # We toggled hold/run. Verify lock changed direction.
-            if actual_lock is None or actual_lock == previous_lock:
+            if actual_lock == previous_lock:
                 verified = False
                 verify_error_kind = "verify_mismatch"
                 verify_error = (
@@ -981,7 +980,7 @@ def _tool_update_record(client: BiClients, args: dict) -> Any:
     needed = []
     if "memo" in payload and not isinstance(previous_memo, str):
         needed.append("memo")
-    if ("flags" in payload or preserve_flagged) and not isinstance(previous_flags, int):
+    if ("flags" in payload or preserve_flagged) and not _is_int(previous_flags):
         needed.append("flags")
     if needed:
         raise BiError(
@@ -1084,12 +1083,13 @@ def _tool_update_record(client: BiClients, args: dict) -> Any:
         problems.append(f"post-write clipstats read failed: {e}")
     else:
         wants_flags = "flags_on" in intent or "flags_off" in intent
-        flags_unreadable = wants_flags and not isinstance(post_flags, int)
-        if flags_unreadable or (post_memo is None and post_flags is None):
+        flags_unreadable = wants_flags and not _is_int(post_flags)
+        memo_unreadable = "memo" in intent and not isinstance(post_memo, str)
+        if flags_unreadable or memo_unreadable:
             verify_error_kind = "verify_error"
             problems.append(
-                f"post-write clipstats was unreadable (memo={post_memo!r}, "
-                f"flags={post_flags!r}), so the change can't be confirmed."
+                "post-write clipstats had no usable "
+                f"{'memo' if memo_unreadable else 'flags'}, so the change can't be confirmed."
             )
         else:
             if "memo" in intent and post_memo != intent["memo"]:
@@ -1581,20 +1581,43 @@ def _verify_stream_dip(
 
 
 def _find_camera(camlist: Any, camera: str) -> dict[str, Any]:
-    """The camera's row in a camlist reply; raises if it isn't there."""
+    """The row of the one camera with this name; raises if there isn't exactly one."""
     if not isinstance(camlist, list):
         raise BiBadRequest(
             f"bi_set_camera on {camera!r} refused: the camera list could not be "
             "read. Nothing was sent.",
             hint="Retry once Blue Iris is responsive.",
         )
-    for cam in camlist:
-        if isinstance(cam, dict) and cam.get("optionValue") == camera:
-            return cam
-    raise BiBadRequest(
-        f"bi_set_camera: camera {camera!r} not found in camlist. Nothing was "
-        "sent. Use bi_list_cameras to verify the short name."
-    )
+    rows = [
+        cam
+        for cam in camlist
+        if isinstance(cam, dict) and str(cam.get("optionValue")).casefold() == camera.casefold()
+    ]
+    if not any(cam["optionValue"] == camera for cam in rows):
+        raise BiBadRequest(
+            f"bi_set_camera: camera {camera!r} not found in camlist. Nothing was "
+            "sent. Use bi_list_cameras to verify the short name."
+        )
+    if len(rows) > 1:
+        raise BiBadRequest(
+            f"bi_set_camera on {camera!r} refused: more than one camera has that "
+            "name, so the change could hit the wrong one. Nothing was sent. "
+            "Rename one in the Blue Iris UI."
+        )
+    if "group" in rows[0]:
+        raise BiBadRequest(
+            f"bi_set_camera on {camera!r} refused: that is a camera group. Nothing "
+            "was sent. Pass a single camera."
+        )
+    return rows[0]
+
+
+def _usable(op_name: str, value: Any) -> bool:
+    """Whether a value read for this op is one Blue Iris would really report.
+    Without a usable value a change can't be undone (before) or judged (after)."""
+    if op_name == "profile_lock":
+        return isinstance(value, dict) and _is_int(value["profile"]) and _is_int(value["lock"])
+    return _is_int(value) if op_name == "pause" else isinstance(value, bool)
 
 
 def _pause_problem(code: int, before: int, after: int) -> str | None:
@@ -1640,6 +1663,7 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
         )
 
     # ----- Pre-read --------------------------------------------------------
+    # Every op needs the camlist row, to confirm the name is one camera.
     # For ops whose verify channel is camconfig (or where the previous value
     # is one of the camconfig-exposed fields), pre-read camconfig to capture
     # the previous value. For ops whose previous value lives only in camlist
@@ -1648,6 +1672,7 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
     pre_camconfig: dict[str, Any] | None = None
     pre_camlist_row: dict[str, Any] | None = None
     try:
+        pre_camlist_row = _find_camera(client.admin_call("camlist"), camera)
         if op_name in _VERIFY_VIA_CAMCONFIG:
             raw_pre = client.admin_call("camconfig", camera=camera)
             if isinstance(raw_pre, dict):
@@ -1662,12 +1687,9 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
                 else:
                     pre_read_key = _CAMCONFIG_READ_KEY.get(op_name, op_name)
                     previous = raw_pre.get(pre_read_key)
-        else:
-            # hide / manrec keep their old value here. reset / reboot have none
-            # (you can't un-reset), but the camera must still be there.
-            pre_camlist_row = _find_camera(client.admin_call("camlist"), camera)
-            if op_name in _VERIFY_VIA_CAMLIST:
-                previous = pre_camlist_row.get({"hide": "hidden", "manrec": "isManRec"}[op_name])
+        elif op_name in _VERIFY_VIA_CAMLIST:
+            previous = pre_camlist_row.get({"hide": "hidden", "manrec": "isManRec"}[op_name])
+        # reset / reboot have no old value: you can't un-reset.
     except BiError as e:
         # Typed subclasses (BiBadRequest, BiUnreachable, BiAdminAuthFailed,
         # BiNotFound, ...) carry their own recovery hint — propagate as-is.
@@ -1680,12 +1702,7 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
         ) from e
 
     # Nothing below may run without a value to go back to.
-    readable = previous
-    if op_name == "profile_lock":
-        readable = previous and previous["profile"]
-    elif op_name == "pause" and (isinstance(previous, bool) or not isinstance(previous, int)):
-        readable = None  # the check after the write compares numbers
-    if op_name not in _VERIFY_VIA_STREAM_DIP and readable is None:
+    if op_name not in _VERIFY_VIA_STREAM_DIP and not _usable(op_name, previous):
         raise BiError(
             f"bi_set_camera op={op_name!r} on {camera!r} refused: the current "
             "value could not be read, so the change could not be undone. Nothing "
@@ -1724,6 +1741,10 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
             new_value, _post = _verify_camconfig(client, camera, op_name, payload)
         except BiError as e:  # any verify-side failure; write already accepted
             verify_inconclusive = e
+        else:
+            if not _usable(op_name, new_value):
+                new_value = None
+                verify_inconclusive = BiError("the read-back had no usable value.")
         if verify_inconclusive is None:
             # Per-op verification of landing — only meaningful when the
             # post-read actually came back.
@@ -1770,12 +1791,7 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
                     )
             elif op_name == "pause":
                 # Seconds remaining, not the code sent, so compare direction.
-                if isinstance(new_value, int) and not isinstance(new_value, bool):
-                    verify_mismatch = _pause_problem(payload["pause"], previous, new_value)
-                else:
-                    verify_inconclusive = BiError(
-                        f"the camera's pause could not be read back (got {new_value!r})."
-                    )
+                verify_mismatch = _pause_problem(payload["pause"], previous, new_value)
                 extras["pause_seconds_remaining"] = new_value
                 extras["pause_additive_note"] = (
                     "BI pause codes 1..10 are additive — calling the same code "
@@ -1799,6 +1815,10 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
             new_value, _row = _verify_camlist(client, camera, op_name)
         except BiError as e:  # any verify-side failure; write already accepted
             verify_inconclusive = e
+        else:
+            if not _usable(op_name, new_value):
+                new_value = None
+                verify_inconclusive = BiError("the read-back had no usable value.")
         if verify_inconclusive is None:
             want = payload.get(op_name)
             # The camlist field has a different name but the same truthiness.
@@ -1821,6 +1841,10 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
             dip_info = _verify_stream_dip(
                 client, camera, op_name, pre_isOnline=pre_isOnline
             )
+            if not any(isinstance(s["isOnline"], bool) for s in dip_info["samples"]):
+                verify_inconclusive = BiError(
+                    "no read showed whether the camera was online after the write."
+                )
         except BiError as e:  # any verify-side failure; write already accepted
             verify_inconclusive = e
             dip_info = {"observed_offline_transition": False, "samples": []}
@@ -2225,7 +2249,10 @@ def register() -> None:
             "or camlist (hide/manrec) or stream-transition sampling "
             "(reset/reboot). After an accepted write, a mismatch or failed "
             "post-read returns ok:true, verified:false + verify_error_kind "
-            "with `previous` intact, never an error. "
+            "with `previous` intact, never an error (raw=true does raise then, "
+            "so an error there can mean the write ran). Refused, with nothing "
+            "sent, if the name isn't exactly one camera or its current value "
+            "can't be read. "
             "**Footguns**: (1) BI silently accepts unknown camconfig fields "
             "and ignores them — schema enforces `additionalProperties:false` "
             "to catch typos. (2) `output` write reply echoes the PRE-write "

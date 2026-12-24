@@ -169,7 +169,7 @@ def test_camera_not_in_a_readable_list_is_refused(monkeypatch, op, camlist) -> N
 )
 @pytest.mark.parametrize("camconfig", [None, [], {}], ids=["none", "list", "no-fields"])
 def test_unreadable_camera_config_is_refused(monkeypatch, op, camconfig) -> None:
-    server = _Server({"camconfig": camconfig})
+    server = _Server({"camlist": _camlist(), "camconfig": camconfig})
     with pytest.raises(BiError, match="Nothing was sent"):
         tm._tool_set_camera(_clients(server, monkeypatch), {"camera": "X", **op})
     assert server.writes == []
@@ -177,7 +177,7 @@ def test_unreadable_camera_config_is_refused(monkeypatch, op, camconfig) -> None
 
 @pytest.mark.parametrize("before", ["30", True, None])
 def test_pause_that_is_not_a_number_is_refused(monkeypatch, before) -> None:
-    server = _Server({"camconfig": {**CAMCONFIG, "pause": before}})
+    server = _Server({"camlist": _camlist(), "camconfig": {**CAMCONFIG, "pause": before}})
     with pytest.raises(BiError, match="Nothing was sent"):
         tm._tool_set_camera(_clients(server, monkeypatch), {"camera": "X", "pause": 1})
     assert server.writes == []
@@ -257,10 +257,11 @@ def test_raw_reboot_with_a_lost_reply_is_not_called_confirmed(monkeypatch) -> No
         ({"memo": "old"}, {"flagged": True, "preserve_flagged": False}),
         ({"memo": 5, "flags": 2}, {"memo": "new"}),
         ({"memo": "old", "flags": "2"}, {"flagged": True}),
+        ({"memo": "old", "flags": True}, {"flagged": True}),
     ],
     ids=[
         "unreadable", "no-memo", "no-flags-to-preserve", "no-flags", "no-memo-opt-out",
-        "no-flags-opt-out", "memo-not-text", "flags-not-a-number",
+        "no-flags-opt-out", "memo-not-text", "flags-not-a-number", "flags-true",
     ],
 )
 def test_update_without_the_old_value_is_refused(monkeypatch, clipstats, args) -> None:
@@ -447,7 +448,7 @@ def test_failed_relogin_is_not_a_lost_write(monkeypatch) -> None:
     ],
 )
 def test_pause_is_checked(monkeypatch, code, before, after, lands) -> None:
-    server = _Server({"camconfig": {**CAMCONFIG, "pause": before}})
+    server = _Server({"camlist": _camlist(), "camconfig": {**CAMCONFIG, "pause": before}})
 
     def on_write(_body):
         server.state["camconfig"]["pause"] = after
@@ -465,7 +466,7 @@ def test_pause_is_checked(monkeypatch, code, before, after, lands) -> None:
 
 
 def test_pause_that_landed_without_a_success_is_verified(monkeypatch) -> None:
-    server = _Server({"camconfig": dict(CAMCONFIG)})
+    server = _Server({"camlist": _camlist(), "camconfig": dict(CAMCONFIG)})
     server.on_write = lambda _b: server.state["camconfig"].update(pause=30) or {}
     out = tm._tool_set_camera(_clients(server, monkeypatch), {"camera": "X", "pause": 1})
     assert (out["ok"], out["verified"]) == (False, True)
@@ -522,3 +523,147 @@ def test_wrong_password_is_sent_once_per_account(
         with pytest.raises(BiAuthFailed):
             client.ensure_login()
     assert len(sent) == attempts
+
+
+# --- review round 1: one name, one camera ------------------------------------
+
+ALL_OPS = [
+    {"hide": True}, {"manrec": True}, {"reset": True}, {"reboot": True}, {"enable": False},
+    {"audio": True}, {"output": True}, {"pause": 1}, {"profile": 2},
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("op", ALL_OPS, ids=lambda o: next(iter(o)))
+@pytest.mark.parametrize(
+    "rows",
+    [
+        _camlist() + _camlist(),
+        _camlist() + [{**_camlist()[0], "optionValue": "x"}],
+        [{**_camlist()[0], "group": ["A", "B"]}],
+        [{"optionValue": "other"}],
+        None,
+    ],
+    ids=["shared-name", "same-but-case", "group", "missing", "unreadable"],
+)
+def test_target_must_be_exactly_one_camera(monkeypatch, op, rows) -> None:
+    server = _Server({**_state(), "camlist": rows})
+    with pytest.raises(BiBadRequest, match="Nothing was sent"):
+        tm._tool_set_camera(_clients(server, monkeypatch), {"camera": "X", **op})
+    assert server.writes == []
+
+
+# --- review round 1: a value of the wrong type is not a value ------------------
+
+BAD_CAMERA = [
+    ({"enable": False}, {"enabled": "yes"}),
+    ({"audio": True}, {"audio": "??"}),
+    ({"output": True}, {"output": 1}),
+    ({"pause": 1}, {"pause": "30"}),
+    ({"profile": 2}, {"profile": "x"}),
+    ({"profile": 2, "lock": True}, {"lock": "zz"}),
+    ({"profile": 2, "lock": True}, {"lock": None}),
+]
+
+
+@pytest.mark.parametrize(("op", "bad"), BAD_CAMERA)
+def test_wrong_type_before_the_write_is_refused(monkeypatch, op, bad) -> None:
+    server = _Server({**_state(), "camconfig": {**CAMCONFIG, **bad}})
+    with pytest.raises(BiError, match="Nothing was sent"):
+        tm._tool_set_camera(_clients(server, monkeypatch), {"camera": "X", **op})
+    assert server.writes == []
+
+
+@pytest.mark.parametrize("bad", [{"profile": None}, {"profile": "1"}, {"lock": None}, {"lock": "zz"}])
+@pytest.mark.parametrize("profile", [2, -1])
+def test_profile_needs_a_usable_profile_and_lock(monkeypatch, profile, bad) -> None:
+    server = _Server({"status": {"profile": 1, "lock": "0", **bad}})
+    with pytest.raises(BiError, match="Nothing was sent"):
+        tm._tool_set_profile(_clients(server, monkeypatch), {"profile": profile})
+    assert server.writes == []
+
+
+def _then(server, **changes):
+    """After the write, reads show `changes`."""
+
+    def on_write(_body):
+        for cmd, value in changes.items():
+            server.state[cmd] = value
+        return {"result": "success"}
+
+    server.on_write = on_write
+
+
+@pytest.mark.parametrize("raw", [False, True], ids=["shaped", "raw"])
+@pytest.mark.parametrize(
+    ("tool", "args", "after"),
+    [
+        *[
+            (tm._tool_set_camera, {"camera": "X", **op}, {"camconfig": {**CAMCONFIG, **bad}})
+            for op, bad in BAD_CAMERA
+        ],
+        (tm._tool_set_camera, {"camera": "X", "audio": True}, {"camconfig": {}}),
+        (tm._tool_set_camera, {"camera": "X", "hide": True}, {"camlist": [{"optionValue": "X"}]}),
+        (tm._tool_set_camera, {"camera": "X", "manrec": True}, {"camlist": []}),
+        (tm._tool_set_profile, {"profile": 2}, {"status": {"lock": "0"}}),
+        (tm._tool_set_profile, {"profile": 2}, {"status": {"profile": 2}}),
+        (tm._tool_set_profile, {"profile": -1}, {"status": {"profile": 1}}),
+        (tm._tool_update_record, {"path": "@1", "memo": "new"}, {"clipstats": {"flags": 2}}),
+        (tm._tool_update_record, {"path": "@1", "memo": "new"}, {"clipstats": {"memo": 5, "flags": 2}}),
+        (tm._tool_update_record, {"path": "@1", "flagged": False}, {"clipstats": {"flags": True}}),
+    ],
+)
+def test_unusable_read_back_gives_no_verdict(monkeypatch, tool, args, after, raw) -> None:
+    server = _Server(_state())
+    _then(server, **after)
+    clients = _clients(server, monkeypatch)
+    if raw:
+        with pytest.raises(BiError, match="Previous values"):
+            tool(clients, {**args, "raw": True})
+        return
+    out = tool(clients, args)
+    assert (out["ok"], out["verified"]) == (True, False)
+    assert out["verify_error_kind"] == "verify_error"
+    for claim in ("did not land", "refused", "rejected", "matches previous"):
+        assert claim not in out["verify_error"]
+
+
+@pytest.mark.usefixtures("short_dip_window")
+@pytest.mark.parametrize("op", ["reset", "reboot"])
+@pytest.mark.parametrize("after", [None, [], [{"optionValue": "X"}]], ids=["none", "empty", "no-field"])
+def test_unreadable_stream_state_gives_no_verdict(monkeypatch, op, after) -> None:
+    server = _Server(_state())
+    _then(server, camlist=after)
+    clients = _clients(server, monkeypatch)
+    out = tm._tool_set_camera(clients, {"camera": "X", op: True})
+    assert out["verified"] is False
+    assert out["verify_error_kind"] == "verify_error"
+    server.state["camlist"] = _camlist()
+    with pytest.raises(BiError, match="whether the camera was online"):
+        tm._tool_set_camera(clients, {"camera": "X", op: True, "raw": True})
+
+
+def test_read_back_text_is_not_quoted(monkeypatch) -> None:
+    server = _Server(_state())
+    _then(server, camconfig={**CAMCONFIG, "pause": "reply text"})
+    out = tm._tool_set_camera(_clients(server, monkeypatch), {"camera": "X", "pause": 1})
+    assert "reply text" not in str(out)
+
+
+def test_pause_mismatch_message(monkeypatch) -> None:
+    out = tm._tool_set_camera(
+        _clients(_Server(_state()), monkeypatch), {"camera": "X", "pause": 1}
+    )
+    assert out["verify_error"] == (
+        "pause=1 was sent but the camera shows pause=0 (before: 0). Codes 1..10 "
+        "add time, so check it before sending again."
+    )
+
+
+@pytest.mark.parametrize("exc", [httpx.ConnectTimeout, httpx.PoolTimeout])
+@pytest.mark.parametrize(("tool", "args"), WRITES)
+def test_write_that_timed_out_before_leaving_still_raises(monkeypatch, tool, args, exc) -> None:
+    def unsent(_body):
+        raise exc("no connection")
+
+    with pytest.raises(BiUnreachable, match="timed out"):
+        tool(_clients(_Server(_state(), unsent), monkeypatch), args)

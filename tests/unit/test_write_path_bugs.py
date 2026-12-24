@@ -52,7 +52,10 @@ class _Cam:
     def call(self, cmd, **kw):
         return self.pre
 
-    admin_call = call
+    def admin_call(self, cmd, **kw):
+        if cmd == "camlist" and isinstance(self.pre, dict) and "bad" not in self.pre:
+            return _row(True)
+        return self.pre
 
     def admin_call_raw(self, cmd, **kw):
         self.writes.append(kw)

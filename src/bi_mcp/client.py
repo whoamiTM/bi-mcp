@@ -866,6 +866,8 @@ class BiClient:
             return self._http.request(method, path, **kwargs)
         except httpx.ConnectError as e:
             raise BiUnreachable(f"Cannot connect to Blue Iris at {self.host}:{self.port}: {e}") from e
+        except (httpx.ConnectTimeout, httpx.PoolTimeout) as e:  # never sent
+            raise BiUnreachable(f"Blue Iris at {self.host}:{self.port} timed out: {e}") from e
         except httpx.TimeoutException as e:
             raise BiUnreachable(
                 f"Blue Iris at {self.host}:{self.port} timed out: {e}", reply_lost=True

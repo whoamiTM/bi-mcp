@@ -291,11 +291,12 @@ bi_list_alerts(camera="SecCam_3", limit=1)  → memo should appear
 | true  | false      | BI accepted but post-read couldn't confirm (verify-side blip, or stream-dip not seen for reboot/reset) | Re-read state manually; do NOT blindly retry — some ops are not idempotent (`pause` is additive, `reboot`/`reset` are disruptive) |
 | true  | omitted    | All other ops: BI accepted AND the camconfig/camlist post-read confirmed the change | Done |
 | false | present    | BI's reply was lost (timeout, HTTP error, garbled) or had no `success`, so the write may or may not have run. `verified: true` means the read-back shows the change | Read `reason` and the current state before retrying |
-| (error raised) | — | BI rejected the write, or it was never sent | Read the message and decide |
+| (error raised) | — | BI rejected the write, or it was never sent. **With `raw=true` it can also mean the write ran but wasn't confirmed** (the message then lists the previous values) | Read the message. If it lists previous values, re-read the state before sending anything again |
 
-`bi_set_camera` and `bi_update_record` refuse, with nothing sent, when the
-current value (or the camera itself) can't be read first: without it the
-change couldn't be undone.
+`bi_set_camera`, `bi_set_profile` and `bi_update_record` refuse, with nothing
+sent, when the current value can't be read first: without it the change
+couldn't be undone. `bi_set_camera` also refuses a name that isn't exactly one
+camera: missing, shared by two cameras (case ignored), or a group.
 
 When `verified=false`, look at `verify_error_kind`:
 
@@ -306,7 +307,7 @@ When `verified=false`, look at `verify_error_kind`:
   transient; one retry is usually fine, but still re-read first to avoid
   duplicating non-idempotent side effects.
 - `verify_error` — the verify read failed some other way (HTTP 5xx,
-  non-JSON, 404) after the write was accepted. `bi_set_camera`,
+  non-JSON, 404, or no usable value) after the write was accepted. `bi_set_camera`,
   `bi_set_profile` and `bi_update_record` return it. Re-read before retrying.
 - `verify_mismatch` — the post-read shows a value other than the one sent.
   `bi_set_profile` returns it on a profile mismatch or an unchanged `lock`
