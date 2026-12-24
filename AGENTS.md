@@ -478,7 +478,8 @@ flag bits we haven't characterized.
 
 `verified` is always present. Once BI accepted the write, a failed verify read
 or a mismatch is reported as `verified: false` + `verify_error_kind` (Rule 2),
-never raised, so `previous_memo` / `previous_flags` are there to revert with.
+not raised, so `previous_memo` / `previous_flags` are there to revert with.
+Only `raw=true` raises, with the previous values in the message.
 
 ### Rule 8 — `bi_set_camera` op-specific gotchas
 

@@ -16,8 +16,15 @@ import pytest
 
 from bi_mcp import client as client_mod
 from bi_mcp import rename_lock as rl
-from bi_mcp.client import BiClient
-from bi_mcp.errors import BiAuthFailed, BiBadRequest, BiError, BiUnreachable, BiVerifyUnreachable
+from bi_mcp.client import BiClient, BiClients
+from bi_mcp.errors import (
+    BiAdminAuthFailed,
+    BiAuthFailed,
+    BiBadRequest,
+    BiError,
+    BiUnreachable,
+    BiVerifyUnreachable,
+)
 from bi_mcp.tools import tools_mutations as tm
 
 _real_sleep = time.sleep
@@ -174,6 +181,49 @@ def test_lock_is_held_until_a_timed_out_rename_would_be_visible(monkeypatch) -> 
         pass
 
 
+@pytest.mark.parametrize("fails", [False, True], ids=["success", "timed-out"])
+def test_settle_time_counts_from_the_end_of_the_write(monkeypatch, fails) -> None:
+    """A 10s write must not use up the settle time before BI applies it."""
+    now = [0.0]
+    monkeypatch.setattr("time.monotonic", lambda: now[0])
+    monkeypatch.setattr("time.sleep", lambda s: now.__setitem__(0, now[0] + s))
+    bi = _Bi()
+    client = _Client(bi)
+    write = client.admin_call_raw
+
+    def slow_write(cmd, **kw):
+        now[0] += 10.0
+        if fails:
+            bi.write_exc = BiUnreachable("timed out")
+        return write(cmd, **kw)
+
+    client.admin_call_raw = slow_write
+    with contextlib.suppress(BiUnreachable):
+        _rename(client, "A", "New")
+    assert now[0] == pytest.approx(10.0 + rl.SETTLE_S)
+
+
+def test_refused_rename_does_not_wait(monkeypatch) -> None:
+    slept: list[float] = []
+    monkeypatch.setattr("time.sleep", slept.append)
+    with pytest.raises(BiBadRequest, match="collides"):
+        _rename(_Client(_Bi()), "A", "Cam B")
+    assert slept == []
+
+
+def test_default_lock_is_one_absolute_path_and_outlasts_a_rename() -> None:
+    code = "from bi_mcp import rename_lock as rl; print(rl.LOCK_PATH)"
+    paths = {
+        subprocess.run(
+            [sys.executable, "-c", code], cwd=cwd, capture_output=True, text=True, check=True
+        ).stdout.strip()
+        for cwd in ("/", None)
+    }
+    assert len(paths) == 1 and paths.pop().endswith("rename.lock")
+    assert rl.SETTLE_S >= 3  # BI takes 2-3s to show a new name
+    assert rl.WAIT_S > 2 * rl.SETTLE_S
+
+
 # --- reset / reboot ---------------------------------------------------------
 
 class _Cam:
@@ -225,9 +275,10 @@ def test_refused_reset_sends_nothing(pre) -> None:
     assert st.writes == []
 
 
+@pytest.mark.parametrize("exc", [BiVerifyUnreachable("timeout"), BiError("HTTP 503")])
 @pytest.mark.parametrize("op", ["reset", "reboot"])
-def test_seen_dip_survives_a_later_failed_read(op) -> None:
-    st = _Cam(_row(True), [_row(False), BiVerifyUnreachable("timeout")])
+def test_seen_dip_survives_a_later_failed_read(op, exc) -> None:
+    st = _Cam(_row(True), [_row(False), exc])
     out = tm._tool_set_camera(st, {"camera": "X", op: True})
     assert out["verified"] is True
     assert "verify_error" not in out
@@ -243,9 +294,15 @@ def test_failed_read_before_any_dip_is_still_unverified() -> None:
 
 # --- empty reply to a write -------------------------------------------------
 
+UNCONFIRMED = pytest.mark.parametrize(
+    "reply", [{}, {"data": {"x": 1}}, {"result": "queued"}], ids=["empty", "data-only", "odd"]
+)
+
+
+@UNCONFIRMED
 @pytest.mark.parametrize("landed", [True, False])
-def test_empty_reply_is_not_ok_for_set_camera(landed) -> None:
-    st = _Cam({"audio": False}, [{"audio": landed}], reply={})
+def test_unconfirmed_reply_is_not_ok_for_set_camera(landed, reply) -> None:
+    st = _Cam({"audio": False}, [{"audio": landed}], reply=reply)
     out = tm._tool_set_camera(st, {"camera": "X", "audio": True})
     assert out["ok"] is False
     assert "before retrying" in out["reason"]
@@ -260,8 +317,9 @@ def test_empty_reply_to_pause_is_never_called_verified() -> None:
     assert out["verified"] is False
 
 
-def test_empty_reply_is_not_ok_for_set_profile() -> None:
-    st = _Cam({"profile": 1, "lock": 0}, [{"profile": 2, "lock": 0}], reply={})
+@UNCONFIRMED
+def test_unconfirmed_reply_is_not_ok_for_set_profile(reply) -> None:
+    st = _Cam({"profile": 1, "lock": 0}, [{"profile": 2, "lock": 0}], reply=reply)
     out = tm._tool_set_profile(st, {"profile": 2})
     assert out["ok"] is False
     assert "before retrying" in out["reason"]
@@ -334,9 +392,42 @@ def test_update_record_clean_verify() -> None:
     assert "verify_error" not in out
 
 
-def test_empty_reply_is_not_ok_for_update_record() -> None:
+def test_update_record_reports_a_flag_that_did_not_clear() -> None:
     out = tm._tool_update_record(
-        _Record({"memo": "new", "flags": 2}, reply={}), {"path": "@1", "memo": "new"}
+        _Record({"memo": "old", "flags": 2}), {"path": "@1", "flagged": False}
+    )
+    assert out["verify_error_kind"] == "verify_mismatch"
+    assert out["previous_flags"] == 2
+
+
+def test_update_record_unreadable_post_read_without_flag_intent() -> None:
+    out = tm._tool_update_record(
+        _Record([]), {"path": "@1", "memo": "new", "preserve_flagged": False}
+    )
+    assert out["verify_error_kind"] == "verify_error"
+
+
+def test_update_record_reports_every_mismatch() -> None:
+    out = tm._tool_update_record(
+        _Record({"memo": "other", "flags": 0}), {"path": "@1", "memo": "new"}
+    )
+    assert "memo='other'" in out["verify_error"]
+    assert "flag bit 2 ON" in out["verify_error"]
+
+
+def test_update_record_raw_does_not_hide_a_failed_verify() -> None:
+    with pytest.raises(BiError, match="Previous values: memo='old', flags=2"):
+        tm._tool_update_record(
+            _Record({"memo": "old", "flags": 2}), {"path": "@1", "memo": "new", "raw": True}
+        )
+    ok = _Record({"memo": "new", "flags": 2})
+    assert tm._tool_update_record(ok, {"path": "@1", "memo": "new", "raw": True}) == ok.reply
+
+
+@UNCONFIRMED
+def test_unconfirmed_reply_is_not_ok_for_update_record(reply) -> None:
+    out = tm._tool_update_record(
+        _Record({"memo": "new", "flags": 2}, reply=reply), {"path": "@1", "memo": "new"}
     )
     assert out["ok"] is False
     assert "before retrying" in out["reason"]
@@ -391,7 +482,33 @@ def test_login_is_tried_again_after_the_cooldown(rejecting, monkeypatch) -> None
     state["accept"] = True
     with pytest.raises(BiAuthFailed, match="not re-sent"):
         client.ensure_login()
-    monkeypatch.setattr(client_mod, "_REJECTED_LOGIN_COOLDOWN", 0.0)
+    later = time.monotonic() + client_mod._REJECTED_LOGIN_COOLDOWN
+    monkeypatch.setattr("time.monotonic", lambda: later - 1)
+    with pytest.raises(BiAuthFailed, match="not re-sent"):
+        client.ensure_login()
+    monkeypatch.setattr("time.monotonic", lambda: later + 1)
     client.ensure_login()
     assert client.session == "tok"
     assert state["sent"] == 2
+
+
+def test_cooldown_covers_relogin_but_not_other_users(rejecting) -> None:
+    client, state = rejecting
+    client.session = "expired"
+    for _ in range(2):
+        with pytest.raises(BiAuthFailed):
+            client._relogin("expired")
+    assert state["sent"] == 1
+    with pytest.raises(BiAuthFailed):
+        BiClient(host="t", port=81, user="other", password="p").ensure_login()
+    assert state["sent"] == 2
+
+
+def test_repeated_renames_send_a_rejected_admin_password_once(rejecting) -> None:
+    """The rename pre-read logs in through a throwaway client each time."""
+    admin, state = rejecting
+    clients = BiClients(read=BiClient(host="t", port=81, user="r", password="p"), admin=admin)
+    for _ in range(3):
+        with pytest.raises(BiAdminAuthFailed):
+            _rename(clients, "A", "New")
+    assert state["sent"] == 1

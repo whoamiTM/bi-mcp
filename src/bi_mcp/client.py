@@ -636,8 +636,9 @@ class BiClient:
         self._timeout = timeout
         self.session: str | None = None
         self.login_data: dict[str, Any] | None = None
-        # (when, message) of the last rejected login; used under _LOGIN_LOCK.
-        self._login_rejected: tuple[float, str] | None = None
+        # {"last": (when, message)} after a rejected login; used under
+        # _LOGIN_LOCK. A dict so throwaway clones can share it.
+        self._login_rejected: dict[str, tuple[float, str]] = {}
         self._http = httpx.Client(
             base_url=f"http://{self.host}:{self.port}",
             timeout=timeout,
@@ -762,8 +763,8 @@ class BiClient:
             )
         try:
             if not self.session or self.session == stale:
-                if self._login_rejected is not None:
-                    when, message = self._login_rejected
+                if "last" in self._login_rejected:
+                    when, message = self._login_rejected["last"]
                     if time.monotonic() - when < _REJECTED_LOGIN_COOLDOWN:
                         raise BiAuthFailed(
                             f"{message} (not re-sent: rejected less than "
@@ -772,9 +773,9 @@ class BiClient:
                 try:
                     self._handshake()
                 except BiAuthFailed as e:
-                    self._login_rejected = (time.monotonic(), str(e))
+                    self._login_rejected["last"] = (time.monotonic(), str(e))
                     raise
-                self._login_rejected = None
+                self._login_rejected.clear()
             return self.session
         finally:
             _LOGIN_LOCK.release()
@@ -978,6 +979,7 @@ class BiClients:
         """
         src = self.admin_or_raise()
         fresh = BiClient(host=src.host, port=src.port, user=src.user, password=src._password)
+        fresh._login_rejected = src._login_rejected
         try:
             yield fresh
         finally:

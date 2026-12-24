@@ -1027,8 +1027,8 @@ def _tool_update_record(client: BiClients, args: dict) -> Any:
     # Verify-after-write (AGENTS.md Rule 2). Re-read clipstats and confirm
     # the requested changes landed. We deliberately use clipstats (not the
     # update reply) because BI's `update` echo can be partial.
-    # The write was accepted, so nothing below raises: the caller still needs
-    # previous_memo / previous_flags to revert.
+    # The write was already sent, so trouble below is reported, not raised: the
+    # caller still needs previous_memo / previous_flags to revert.
     post_memo: Any = None
     post_flags: Any = None
     verify_error_kind: str | None = None
@@ -1107,6 +1107,13 @@ def _tool_update_record(client: BiClients, args: dict) -> Any:
             )
 
     if args.get("raw"):
+        if problems:
+            # A raw reply has nowhere to carry the verify outcome.
+            raise BiError(
+                "bi_update_record: Blue Iris replied to the write, but it could "
+                f"not be verified: {' '.join(problems)} Previous values: "
+                f"memo={previous_memo!r}, flags={previous_flags!r}."
+            )
         return raw
     shaped = shapers.shape_update_record_result(
         raw,
@@ -1682,9 +1689,11 @@ def _set_camera(
             )
 
     # ----- Write -----------------------------------------------------------
-    if rename_slot is not None:
-        rename_slot.writing()
-    raw = client.admin_call_raw("camconfig", camera=camera, **payload)
+    try:
+        raw = client.admin_call_raw("camconfig", camera=camera, **payload)
+    finally:
+        if rename_slot is not None:
+            rename_slot.write_done()
     if raw.get("result") == "fail":
         data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
         reason = data.get("reason") or "unknown"

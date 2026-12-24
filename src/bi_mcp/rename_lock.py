@@ -50,19 +50,20 @@ else:
 
 
 class RenameSlot:
-    """Held by the running rename. Call ``writing()`` just before the write."""
+    """Held by the running rename. Call ``write_done()`` when the write
+    call ends, even if it raised: a timed-out write may land at the very end."""
 
     def __init__(self) -> None:
-        self._write_at: float | None = None
+        self._write_done_at: float | None = None
 
-    def writing(self) -> None:
-        self._write_at = time.monotonic()
+    def write_done(self) -> None:
+        self._write_done_at = time.monotonic()
 
     def settle(self) -> None:
         """Wait until a write that was sent, even one that errored, is visible."""
-        if self._write_at is None:
+        if self._write_done_at is None:
             return
-        remaining = SETTLE_S - (time.monotonic() - self._write_at)
+        remaining = SETTLE_S - (time.monotonic() - self._write_done_at)
         if remaining > 0:
             time.sleep(remaining)
 
