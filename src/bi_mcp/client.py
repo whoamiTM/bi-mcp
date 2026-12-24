@@ -630,12 +630,6 @@ class BiClient:
         self._timeout = timeout
         self.session: str | None = None
         self.login_data: dict[str, Any] | None = None
-        # Serialises auth-retry re-logins. Tool calls run concurrently on
-        # `asyncio.to_thread` workers sharing this client, and the old
-        # "blank the token, log in, re-read it" sequence let one call's
-        # retry hand another's re-POST a `session: None` (audit A2).
-        self._relogin_lock = threading.Lock()
-
         self._http = httpx.Client(
             base_url=f"http://{self.host}:{self.port}",
             timeout=timeout,
@@ -644,15 +638,11 @@ class BiClient:
 
     # ----- public API --------------------------------------------------
 
-    def login(self) -> dict[str, Any]:
-        """Perform the two-step MD5 handshake. Returns the login response ``data``."""
-        with self._hold(_LOGIN_LOCK):
-            return self._login_handshake()
-
     def ensure_login(self) -> dict[str, Any]:
         """Log in unless there is a session already; return the login data.
 
-        Use this, not ``login()``: concurrent callers share one handshake.
+        Use this, not ``login()``: handshakes never overlap, and concurrent
+        callers share one.
         """
         if not self.session:
             self._relogin(None)
@@ -660,7 +650,7 @@ class BiClient:
 
     @contextlib.contextmanager
     def _hold(self, lock: threading.Lock) -> Iterator[None]:
-        """Hold a login lock, waiting for it at most the HTTP timeout.
+        """Hold the login lock, waiting for it at most the HTTP timeout.
 
         If BI is hanging, each queued login would otherwise wait out every one
         ahead of it before its own HTTP timeout even starts.
@@ -675,8 +665,12 @@ class BiClient:
         finally:
             lock.release()
 
-    def _login_handshake(self) -> dict[str, Any]:
-        """The handshake itself; call only via ``login()``, which serialises it."""
+    def login(self) -> dict[str, Any]:
+        """Perform the two-step MD5 handshake. Returns the login response ``data``.
+
+        Takes no lock itself; everything goes through ``ensure_login()`` or
+        ``_relogin()``.
+        """
         log.debug("Login step 1: requesting session for user=%s", self.user)
         # Deliberately _post, NOT _call_with_auth_retry: step 1's fail reply
         # is the expected handshake response, not an auth failure to classify.
@@ -759,13 +753,13 @@ class BiClient:
         """Re-login after ``stale`` was rejected; return the token to retry with.
         ``None`` means there was no session yet (a first call).
 
-        Under ``_relogin_lock``, and only if the shared token is still the one
+        Under ``_LOGIN_LOCK``, and only if the shared token is still the one
         that failed — if an overlapping call already replaced it, reuse that
         instead of minting another. The token is never blanked first, so no
         concurrent reader can pick up ``None``, and the caller retries with
         the value returned here rather than re-reading the shared field.
         """
-        with self._hold(self._relogin_lock):
+        with self._hold(_LOGIN_LOCK):
             if not self.session or self.session == stale:
                 self.login()
             return self.session

@@ -70,7 +70,7 @@ def test_overlapping_logins_get_separate_sessions(monkeypatch: pytest.MonkeyPatc
     admin = BiClient(host="test", port=81, user="admin", password="p")
     read = BiClient(host="test", port=81, user="read", password="p")
 
-    threads = [threading.Thread(target=c.login, daemon=True) for c in (admin, read)]
+    threads = [threading.Thread(target=c.ensure_login, daemon=True) for c in (admin, read)]
     for t in threads:
         t.start()
     for t in threads:
@@ -98,12 +98,12 @@ def test_login_queued_behind_a_stalled_one_gives_up(monkeypatch: pytest.MonkeyPa
     admin = BiClient(host="test", port=81, user="admin", password="p")
     read = BiClient(host="test", port=81, user="read", password="p", timeout=0.1)
 
-    t = threading.Thread(target=admin.login, daemon=True)
+    t = threading.Thread(target=admin.ensure_login, daemon=True)
     t.start()
     try:
         assert stalled.wait(5)
         with pytest.raises(BiUnreachable):
-            read.login()
+            read.ensure_login()
         assert t.is_alive(), "read should have given up while admin was still stalled"
     finally:
         release.set()
@@ -111,7 +111,7 @@ def test_login_queued_behind_a_stalled_one_gives_up(monkeypatch: pytest.MonkeyPa
 
     # Giving up must leave the lock usable for both sides.
     assert bi.owner[admin.session] == "admin"
-    read.login()
+    read.ensure_login()
     assert bi.owner[read.session] == "read"
 
 
@@ -120,8 +120,7 @@ def test_same_client_queued_behind_a_stalled_login_gives_up(
     monkeypatch: pytest.MonkeyPatch, held: str | None
 ) -> None:
     """Same bound for calls sharing one client, on a first login or after its
-    session expired: they queue on the client's own lock, not the process-wide
-    one."""
+    session expired."""
     stalled, release = threading.Event(), threading.Event()
 
     def login(self: BiClient) -> dict:
@@ -199,8 +198,8 @@ def test_failed_login_releases_the_lock(monkeypatch: pytest.MonkeyPatch) -> None
     admin = BiClient(host="test", port=81, user="admin", password="p")
     read = BiClient(host="test", port=81, user="read", password="p", timeout=0.1)
     with pytest.raises(BiUnreachable):
-        admin.login()
-    read.login()
+        admin.ensure_login()
+    read.ensure_login()
     assert bi.owner[read.session] == "read"
 
 
@@ -229,7 +228,7 @@ def test_concurrent_first_use_through_the_pair_shares_one_login(
         self.session = "s1"
         return self.login_data
 
-    monkeypatch.setattr(BiClient, "_login_handshake", handshake)
+    monkeypatch.setattr(BiClient, "login", handshake)
     read = BiClient(host="test", port=81, user="read", password="p")
     admin = BiClient(host="test", port=81, user="admin", password="p")
     clients = BiClients(read, admin if separate_admin else None)
@@ -335,7 +334,7 @@ def test_ensure_login_recovers_after_a_failure_then_stays_off_the_lock(
         c.ensure_login()
     down = False
     assert c.ensure_login() == {"admin": True}
-    with c._relogin_lock:  # already logged in: must not wait for it
+    with client_mod._LOGIN_LOCK:  # already logged in: must not wait for it
         assert c.ensure_login() == {"admin": True}
 
 
@@ -347,7 +346,7 @@ def _fresh_pair(monkeypatch: pytest.MonkeyPatch) -> BiClients:
         self.session = "s1"
         return self.login_data
 
-    monkeypatch.setattr(BiClient, "_login_handshake", handshake)
+    monkeypatch.setattr(BiClient, "login", handshake)
     monkeypatch.setattr(BiClient, "_post", lambda self, body: {"result": "success", "data": []})
     return BiClients(BiClient(host="test", port=81, user="read", password="p"), None)
 
@@ -365,3 +364,19 @@ def test_cli_check_logs_in_and_reports_the_version(
     monkeypatch.setattr("bi_mcp.cli.from_env", lambda: pair)
     assert cli_main(["check"]) == 0
     assert "5.9.9.71" in capsys.readouterr().out
+
+
+def test_logging_in_waits_on_one_lock_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two locks in a row would each allow a full timeout."""
+    waits: list[object] = []
+    real_hold = BiClient._hold
+
+    def hold(self: BiClient, *args: object):
+        waits.append(args)
+        return real_hold(self, *args)
+
+    bi = _FakeBi()
+    monkeypatch.setattr(BiClient, "_hold", hold)
+    monkeypatch.setattr(BiClient, "_post", lambda self, body: bi.post(self, body))
+    BiClient(host="test", port=81, user="read", password="p").ensure_login()
+    assert len(waits) == 1
