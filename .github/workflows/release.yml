@@ -1,0 +1,77 @@
+# Publish to PyPI when a v* tag is pushed.
+#
+# Uses PyPI Trusted Publishing: GitHub proves who it is with a short-lived OIDC
+# token, so no PyPI token is stored anywhere. PyPI must list this repository,
+# this file name and the `pypi` environment as a trusted publisher.
+#
+# An upload can't be undone (the version number is spent even if the release is
+# deleted), so everything is checked in `build` first, and `publish` waits for
+# the reviewer set on the `pypi` environment.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Tag matches the version and is on main
+        run: |
+          version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          test "$GITHUB_REF_NAME" = "v$version" || { echo "tag $GITHUB_REF_NAME, version $version"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "tag is not on main"; exit 1; }
+
+      - name: Run test suite
+        run: |
+          python -m pip install --upgrade "pip>=25.1"
+          python -m pip install -e . build twine
+          python -m pip install --group dev
+          python -m pytest tests/ -q -p no:cacheprovider
+
+      - name: Build
+        run: |
+          python -m build
+          python -m twine check --strict dist/*
+
+      # 0.2.0 shipped local files with settings from a real install.
+      - name: Nothing private in the packages
+        run: |
+          { tar tzf dist/*.tar.gz; python -m zipfile -l dist/*.whl; } > contents.txt
+          cat contents.txt
+          if grep -iE 'scripts/|fixtures/|\.reg\b|\.env|reg_decoder' contents.txt; then exit 1; fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/bi-mcp/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
