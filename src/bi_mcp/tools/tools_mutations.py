@@ -77,14 +77,17 @@ def _send_write(send: Any, cmd: str, **payload: Any) -> tuple[dict[str, Any], st
 
 def _raw_reply(tool: str, raw: Any, lost: str | None, problem: str | None, previous: str) -> Any:
     """The ``raw=true`` result of a write. A raw reply has nowhere to carry a
-    lost reply or a failed verify, so those raise, with the previous values."""
-    if lost is None and problem is None:
-        return raw
-    if lost is None:
+    lost or unclear reply or a failed verify, so those raise, with the previous
+    values."""
+    after = problem or "The read-back shows the change."
+    if lost:
+        what = f"the write was sent, but its reply was lost ({lost}). {after}"
+    elif raw.get("result") != "success":
+        what = f"Blue Iris did not confirm the write (no 'success' in its reply). {after}"
+    elif problem:
         what = f"Blue Iris replied to the write, but it could not be verified: {problem}"
     else:
-        after = problem or "The read-back shows the change."
-        what = f"the write was sent, but its reply was lost ({lost}). {after}"
+        return raw
     raise BiError(
         f"{tool}: {what} Check the current state before retrying. Previous values: {previous}."
     )
@@ -746,15 +749,8 @@ _FLAG_BITS: dict[str, int] = {
 _MEMO_MAX = 35  # Manual § *update*: "up to 35 characters"
 
 
-def _build_update_payload(args: dict) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Validate args, return (BI payload, requested state).
-
-    The second element is the *intended* post-state used by the verify step:
-    ``{"memo": "...", "flags_on": {bit:int → True}, "flags_off": {bit:int → True}}``.
-    Only fields actually being mutated appear. Verify checks each: memo
-    matches; for each masked bit, the post-update integer matches the
-    requested on/off state.
-    """
+def _build_update_payload(args: dict) -> dict[str, Any]:
+    """Validate args, return the BI payload."""
     path = args.get("path")
     if not path:
         raise BiBadRequest(
@@ -768,7 +764,6 @@ def _build_update_payload(args: dict) -> tuple[dict[str, Any], dict[str, Any]]:
         )
 
     payload: dict[str, Any] = {"path": path}
-    intent: dict[str, Any] = {}
 
     # --- memo ---------------------------------------------------------------
     if "memo" in args and args["memo"] is not None:
@@ -783,7 +778,6 @@ def _build_update_payload(args: dict) -> tuple[dict[str, Any], dict[str, Any]]:
                 f"(got {len(memo)})"
             )
         payload["memo"] = memo
-        intent["memo"] = memo
 
     # --- flags / mask -------------------------------------------------------
     raw_flags = args.get("flags")
@@ -820,8 +814,6 @@ def _build_update_payload(args: dict) -> tuple[dict[str, Any], dict[str, Any]]:
             raise BiBadRequest(f"'mask' must be in 0..0xFFFFFFFF (got {mask_int})")
         payload["flags"] = flags_int
         payload["mask"] = mask_int
-        intent["flags_on"] = {bit for bit in range(32) if (mask_int >> bit) & 1 and (flags_int >> bit) & 1}
-        intent["flags_off"] = {bit for bit in range(32) if (mask_int >> bit) & 1 and not ((flags_int >> bit) & 1)}
     elif named_present:
         flags_int = 0
         mask_int = 0
@@ -836,11 +828,6 @@ def _build_update_payload(args: dict) -> tuple[dict[str, Any], dict[str, Any]]:
                 flags_int |= bit_value
         payload["flags"] = flags_int
         payload["mask"] = mask_int
-        # Derive intent from the constructed (flags, mask) so this branch
-        # and the raw branch produce identical intent shapes — and so the
-        # verify loop only ever sees one representation (bit indices 0..31).
-        intent["flags_on"] = {b for b in range(32) if (mask_int >> b) & 1 and (flags_int >> b) & 1}
-        intent["flags_off"] = {b for b in range(32) if (mask_int >> b) & 1 and not ((flags_int >> b) & 1)}
 
     # --- at-least-one-mutation guard ---------------------------------------
     if "memo" not in payload and "flags" not in payload:
@@ -849,7 +836,7 @@ def _build_update_payload(args: dict) -> tuple[dict[str, Any], dict[str, Any]]:
             f"argument ({'/'.join(_FLAG_BITS)}, or raw 'flags'+'mask')."
         )
 
-    return payload, intent
+    return payload
 
 
 # BI reason fragments (case-insensitive) that prove `clipstats` rejected the
@@ -945,10 +932,47 @@ def _read_record_state(client: BiClients, path: str) -> tuple[Any, Any]:
     return data.get("memo"), data.get("flags")
 
 
+def _record_problems(
+    payload: dict[str, Any], old_memo: str, old_flags: int, memo: str, flags: int
+) -> list[str]:
+    """How a record differs from what this write should have left: the old
+    record plus the change, and nothing else."""
+    problems = []
+    side_effects = []
+    if memo != payload.get("memo", old_memo):
+        if "memo" in payload:
+            problems.append(
+                f"sent memo={payload['memo']!r} but post-write clipstats shows memo={memo!r}."
+            )
+        else:
+            side_effects.append("memo")
+    mask = payload.get("mask", 0)
+    want = (old_flags & ~mask) | (payload.get("flags", 0) & mask)
+    names = {bit: name for name, bit in _FLAG_BITS.items()}
+    for bit in (1 << n for n in range(32)):
+        on = bool(flags & bit)
+        if on == bool(want & bit):
+            continue
+        if mask & bit:
+            problems.append(
+                f"requested flag bit {bit} {'OFF' if on else 'ON'} but post-write "
+                f"flags={flags} has it {'ON' if on else 'OFF'}."
+            )
+        # No mask is preserve_flagged=false: there, clearing `flagged` is expected.
+        elif bit in names and (mask or names[bit] != "flagged"):
+            side_effects.append(f"{names[bit]} {not on}->{on}")
+    if side_effects:
+        problems.append(
+            f"Blue Iris also changed what wasn't asked for ({', '.join(side_effects)}). "
+            "Restore it from the previous values."
+        )
+    return problems
+
+
 @log_tool_usage("bi_update_record")
 def _tool_update_record(client: BiClients, args: dict) -> Any:
     _require_mutations()
-    payload, intent = _build_update_payload(args)
+    payload = _build_update_payload(args)
     path = payload["path"]
 
     # Read-before-write (AGENTS.md Rule 1). Capture so the response can
@@ -1009,11 +1033,6 @@ def _tool_update_record(client: BiClients, args: dict) -> Any:
         was_flagged_on = bool(previous_flags & flagged_bit)
         payload["mask"] = flagged_bit
         payload["flags"] = flagged_bit if was_flagged_on else 0
-        # Verify will check this bit too.
-        if was_flagged_on:
-            intent["flags_on"] = intent.get("flags_on", set()) | {1}
-        else:
-            intent["flags_off"] = intent.get("flags_off", set()) | {1}
         flagged_was_preserved = True
 
     # First try via the read client. If BI rejects with admin-required-style
@@ -1093,80 +1112,19 @@ def _tool_update_record(client: BiClients, args: dict) -> Any:
             verify_error_kind = "verify_error"
         problems.append(f"post-write clipstats read failed: {e}")
     else:
-        wants_flags = "flags_on" in intent or "flags_off" in intent
-        flags_unreadable = wants_flags and not _is_int(post_flags)
-        memo_unreadable = "memo" in intent and not isinstance(post_memo, str)
-        if flags_unreadable or memo_unreadable:
+        unusable = [
+            name
+            for name, ok in (("memo", isinstance(post_memo, str)), ("flags", _is_int(post_flags)))
+            if not ok
+        ]
+        if unusable:
             verify_error_kind = "verify_error"
             problems.append(
-                "post-write clipstats had no usable "
-                f"{'memo' if memo_unreadable else 'flags'}, so the change can't be confirmed."
+                f"post-write clipstats had no usable {' and '.join(unusable)}, so the "
+                "change can't be confirmed."
             )
         else:
-            if "memo" in intent and post_memo != intent["memo"]:
-                problems.append(
-                    f"sent memo={intent['memo']!r} but post-write clipstats "
-                    f"shows memo={post_memo!r}."
-                )
-            for key, want_on in (("flags_on", True), ("flags_off", False)):
-                for bit in sorted(intent.get(key, set())):
-                    if bool((post_flags >> bit) & 1) is not want_on:
-                        problems.append(
-                            f"requested flag bit {1 << bit} "
-                            f"{'ON' if want_on else 'OFF'} but post-write "
-                            f"flags={post_flags} has it {'OFF' if want_on else 'ON'}."
-                        )
-
-    # Extra safety net: if the caller made NO flag claims AND we didn't
-    # auto-preserve flagged, BI's update should not have changed the
-    # named bits. If it did, surface it loudly — the caller cannot have
-    # intended it. (When preserve_flagged is on this path is already
-    # covered by the intent loop above.)
-    #
-    # `flagged` is excluded from this loop when `preserve_flagged=False`:
-    # the documented opt-out contract is "raw BI semantics, including
-    # the flagged-clear side effect," so a flagged-bit change is
-    # *expected* in that mode and must not trip the safety net. The
-    # other three named bits (protected/archive/export_flag) remain
-    # watched even with the opt-out — opting out of flagged
-    # preservation isn't opting out of safety for the other three.
-    if (
-        not flagged_was_preserved
-        and "flags_on" not in intent
-        and "flags_off" not in intent
-        and not problems
-    ):
-        if not _is_int(post_flags):
-            verify_error_kind = "verify_error"
-            problems.append(
-                "post-write clipstats had no usable flags, so side effects on them "
-                "can't be ruled out."
-            )
-    if (
-        not flagged_was_preserved
-        and "flags_on" not in intent
-        and "flags_off" not in intent
-        and isinstance(previous_flags, int)
-        and isinstance(post_flags, int)
-    ):
-        bits_to_watch = dict(_FLAG_BITS)
-        if preserve_flagged is False:
-            bits_to_watch.pop("flagged", None)
-        changed_bits = []
-        for name, bit in bits_to_watch.items():
-            before = bool(previous_flags & bit)
-            after = bool(post_flags & bit)
-            if before != after:
-                changed_bits.append((name, before, after))
-        if changed_bits:
-            details = ", ".join(
-                f"{name} {b}->{a}" for name, b, a in changed_bits
-            )
-            problems.append(
-                f"caller made no flag claims, but Blue Iris changed named flag "
-                f"bits as a side effect ({details}). Restore them with explicit "
-                "flag args."
-            )
+            problems += _record_problems(payload, previous_memo, previous_flags, post_memo, post_flags)
 
     if args.get("raw"):
         return _raw_reply(
@@ -1729,7 +1687,7 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
     # camera there is nothing to reload and no dip to verify against.
     if op_name == "reset":
         pre_online = pre_camlist_row.get("isOnline")
-        if not pre_online:
+        if pre_online is not True:
             raise BiBadRequest(
                 f"bi_set_camera reset on {camera!r} refused: camera is not known "
                 f"to be online (pre-read isOnline={pre_online!r}). Nothing was "
@@ -1917,7 +1875,8 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
     if args.get("raw"):
         # A reboot whose dip wasn't seen is normal, so it isn't a problem here.
         problem = str(verify_inconclusive) if verify_inconclusive else verify_mismatch
-        if lost and not problem and op_name == "reboot" and not verified_value:
+        unconfirmed = lost or raw.get("result") != "success"
+        if unconfirmed and not problem and op_name == "reboot" and not verified_value:
             problem = "No stream drop was seen, so it is unknown whether the reboot ran."
         return _raw_reply("bi_set_camera", raw, lost, problem, previous_text)
 
@@ -2176,8 +2135,8 @@ def register() -> None:
             "`flagged` bit. To protect curation state, this tool auto-preserves "
             "the existing `flagged` bit on memo-only writes by default; the response "
             "includes `flagged_auto_preserved: true` when this happens. Pass "
-            "`preserve_flagged=false` to opt out (raw BI semantics). Verify-after-write "
-            "also refuses silent named-flag changes when the caller made no flag claims. "
+            "`preserve_flagged=false` to opt out (raw BI semantics). A memo or named "
+            "flag that changed without being asked for is verified:false. "
             "v1 supports clip-backed @records only (alert-only records may be "
             "rejected by clipstats; revisit if it becomes friction). "
             "Internal-use fields (exportfolder, exportprofile, timelapseprofile, "

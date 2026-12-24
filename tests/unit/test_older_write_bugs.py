@@ -754,14 +754,14 @@ def test_refusal_messages(monkeypatch, tool, args, state, message) -> None:
         (PROFILE, {"profile": 2}, {"status": {}},
          "the read-back had no usable profile and lock.", "profile=1, lock=0"),
         (RECORD, {"path": "@1", "memo": "new"}, {"clipstats": {}},
-         "post-write clipstats had no usable memo, so the change can't be confirmed.",
+         "post-write clipstats had no usable memo and flags, so the change can't be confirmed.",
          "memo='old', flags=2"),
-        (RECORD, {"path": "@1", "flagged": False}, {"clipstats": {}},
+        (RECORD, {"path": "@1", "flagged": False}, {"clipstats": {"memo": "old"}},
          "post-write clipstats had no usable flags, so the change can't be confirmed.",
          "memo='old', flags=2"),
         (RECORD, {"path": "@1", "memo": "new", "preserve_flagged": False},
          {"clipstats": {"memo": "new"}},
-         "post-write clipstats had no usable flags, so side effects on them can't be ruled out.",
+         "post-write clipstats had no usable flags, so the change can't be confirmed.",
          "memo='old', flags=2"),
     ],
 )  # fmt: skip
@@ -805,3 +805,87 @@ def test_write_tools_share_one_contract_text(monkeypatch) -> None:
     for name in ("bi_set_camera", "bi_set_profile", "bi_update_record"):
         assert tm._WRITE_CONTRACT in seen[name]
         assert "not an error" not in seen[name] and "never an error" not in seen[name]
+
+
+# --- review round 3: the whole record is compared, not just what was asked ----
+
+FLAGGED, PROTECTED, ARCHIVE, EXPORT = 2, 4, 64, 512
+RECORD_CHANGES = [
+    ({"memo": "new"}, "new", 0, 0),
+    ({"memo": "new", "preserve_flagged": False}, "new", 0, 0),
+    ({"protected": True}, "old", PROTECTED, 0),
+    ({"memo": "new", "protected": True}, "new", PROTECTED, 0),
+    ({"flagged": False}, "old", 0, FLAGGED),
+    ({"flags": 1, "mask": 1}, "old", 1, 0),
+]
+
+
+@pytest.mark.parametrize("raw", [False, True], ids=["shaped", "raw"])
+@pytest.mark.parametrize("before", [0, FLAGGED | ARCHIVE, PROTECTED | EXPORT])
+@pytest.mark.parametrize(("args", "memo", "on", "off"), RECORD_CHANGES)
+def test_only_the_exact_expected_record_is_verified(
+    monkeypatch, args, memo, on, off, before, raw
+) -> None:
+    flags = (before | on) & ~off
+
+    def run(after):
+        server = _Server({"clipstats": {"memo": "old", "flags": before}})
+        _then(server, clipstats=after)
+        clients = _clients(server, monkeypatch)
+        if not raw:
+            return RECORD(clients, {"path": "@1", **args})["verified"]
+        try:
+            RECORD(clients, {"path": "@1", **args, "raw": True})
+        except BiError as e:
+            assert f"memo='old', flags={before}" in str(e)
+            return False
+        return True
+
+    assert run({"memo": memo, "flags": flags}) is True
+    # Bits nobody has named are Blue Iris's own business.
+    assert run({"memo": memo, "flags": flags ^ 1024}) is True
+    assert run({"memo": "", "flags": flags}) is False
+    for bit in (FLAGGED, PROTECTED, ARCHIVE, EXPORT):
+        allowed = bit == FLAGGED and args.get("preserve_flagged") is False
+        assert run({"memo": memo, "flags": flags ^ bit}) is allowed, bit
+
+
+def test_side_effect_message(monkeypatch) -> None:
+    server = _Server({"clipstats": {"memo": "old", "flags": FLAGGED | ARCHIVE}})
+    _then(server, clipstats={"memo": "", "flags": PROTECTED})
+    out = RECORD(_clients(server, monkeypatch), {"path": "@1", "protected": True})
+    assert out["verify_error_kind"] == "verify_mismatch"
+    assert out["verify_error"] == (
+        "Blue Iris also changed what wasn't asked for (memo, flagged True->False, "
+        "archive True->False). Restore it from the previous values."
+    )
+
+
+# --- review round 3: raw needs a success too -----------------------------------
+
+@pytest.mark.usefixtures("short_dip_window")
+@pytest.mark.parametrize("reply", [{}, {"result": "queued"}], ids=["empty", "odd"])
+@pytest.mark.parametrize(
+    ("tool", "args", "after"),
+    [
+        *[(*w.values, "The read-back shows the change.") for w in WRITES],
+        (CAM, {"camera": "X", "reboot": True},
+         "No stream drop was seen, so it is unknown whether the reboot ran."),
+    ],
+)  # fmt: skip
+def test_raw_reply_without_success_raises(monkeypatch, tool, args, after, reply) -> None:
+    server = _Server(_state())
+    server.on_write = lambda b: ("reboot" in b or _land(server, b)) and None or reply
+    clients = _clients(server, monkeypatch)
+    with pytest.raises(BiError) as e:
+        tool(clients, {**args, "raw": True})
+    assert f"Blue Iris did not confirm the write (no 'success' in its reply). {after} Check" in str(e.value)
+    assert "Previous values: " in str(e.value)
+
+
+@pytest.mark.parametrize("online", ["false", "true", 1, None])
+def test_reset_needs_a_real_online_state(monkeypatch, online) -> None:
+    server = _Server({"camlist": _camlist(online)})
+    with pytest.raises(BiBadRequest, match="Nothing was sent"):
+        CAM(_clients(server, monkeypatch), {"camera": "X", "reset": True})
+    assert server.writes == []

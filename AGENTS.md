@@ -81,7 +81,7 @@ shaper. On `bi_list_alerts`/`bi_list_clips`/`bi_list_log` an explicit
 `limit` still caps the raw list (entries stay verbatim; `bi_list_log`'s raw
 path skips the filters). The session token is always removed from it. On
 `bi_set_camera`, `bi_set_profile` and `bi_update_record`, `raw=true` raises
-when the reply was lost or the change couldn't be verified, with the previous
+when the reply was lost or had no `success`, or the change couldn't be verified, with the previous
 values in the message (a reboot whose stream dip wasn't seen is normal, and
 doesn't raise).
 
@@ -473,12 +473,11 @@ Two opt-outs:
   `archive`, `export_flag`, or raw `flags`+`mask`) and the tool defers
   to your intent — no auto-preserve, no override.
 
-The verify step also guards against silent side effects on the other
-three named bits: if the caller made no flag claims AND auto-preserve
-isn't active, post-write drift in `protected` / `archive` /
-`export_flag` comes back as `verified: false` rather than silent success.
-This protects against future BI builds that might mutate additional
-flag bits we haven't characterized.
+The verify step compares the whole record: the memo and all four named bits must
+be the old values plus what you asked for. Anything else that changed comes back
+as `verified: false` with the side effect named. Only `flagged` under
+`preserve_flagged=false` is exempt. A change made by someone else (or by Blue
+Iris's AI) between the two reads shows up the same way.
 
 `verified` is always present. Once BI accepted the write, a failed verify read
 or a mismatch is reported as `verified: false` + `verify_error_kind` (Rule 2),
