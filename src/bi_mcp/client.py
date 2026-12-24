@@ -709,6 +709,16 @@ class BiClient:
         log.info("Login successful; BI version=%s", self.login_data.get("version"))
         return self.login_data
 
+    @contextlib.contextmanager
+    def new_session(self) -> Iterator[BiClient]:
+        """Yield a throwaway client for the same account, with its own login."""
+        new = BiClient(host=self.host, port=self.port, user=self.user, password=self._password)
+        new._login_rejected = self._login_rejected
+        try:
+            yield new
+        finally:
+            new.close()
+
     def call_raw(self, cmd: str, **payload: Any) -> dict[str, Any]:
         """Call a BI cmd and return the full response envelope (not just `data`).
 
@@ -1016,13 +1026,12 @@ class BiClients:
         verification are surfaced as ``BiVerifyInconclusive`` rather than
         hard admin-auth errors.
         """
-        src = self.admin_or_raise()
-        fresh = BiClient(host=src.host, port=src.port, user=src.user, password=src._password)
-        fresh._login_rejected = src._login_rejected
-        try:
+        with self.admin_or_raise().new_session() as fresh:
             yield fresh
-        finally:
-            fresh.close()
+
+    def fresh_read_session(self) -> contextlib.AbstractContextManager[BiClient]:
+        """Like :meth:`fresh_admin_session`, for the read user."""
+        return self.read.new_session()
 
     @staticmethod
     def verify_call(fresh: BiClient, cmd: str, **payload: Any) -> Any:

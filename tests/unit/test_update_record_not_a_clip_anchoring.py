@@ -23,6 +23,8 @@ is narrowed.
 
 from __future__ import annotations
 
+import contextlib
+
 import pytest
 
 from bi_mcp.client import BiClient, BiClients
@@ -48,6 +50,7 @@ def _clients(reason: str) -> BiClients:
     c.login_data = {"admin": True}
     c._handshake = lambda: None  # type: ignore[method-assign]
     c._post = lambda body: {"result": "fail", "data": {"reason": reason}}  # type: ignore[method-assign]
+    c.new_session = lambda: contextlib.nullcontext(c)  # type: ignore[method-assign]
     return BiClients(read=c, admin=None)
 
 
@@ -123,6 +126,7 @@ def test_typed_subclass_still_propagates_untouched() -> None:
 
     c._post = _boom  # type: ignore[method-assign]
     with pytest.raises(BiUnreachable):
+        c.new_session = lambda: contextlib.nullcontext(c)  # type: ignore[method-assign]
         _read_state()(BiClients(read=c, admin=None), "@1")
 
 
@@ -179,4 +183,5 @@ def test_success_path_returns_memo_and_flags() -> None:
         "result": "success",
         "data": {"memo": "hello", "flags": 3},
     }
+    c.new_session = lambda: contextlib.nullcontext(c)  # type: ignore[method-assign]
     assert _read_state()(BiClients(read=c, admin=None), "@1") == ("hello", 3)

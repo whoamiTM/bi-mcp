@@ -74,6 +74,7 @@ def _clients(server, monkeypatch) -> BiClients:
         yield c
 
     monkeypatch.setattr(pair, "fresh_admin_session", fresh)
+    monkeypatch.setattr(pair, "fresh_read_session", fresh)
     return pair
 
 

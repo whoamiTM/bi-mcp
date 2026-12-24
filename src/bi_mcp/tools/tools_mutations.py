@@ -951,7 +951,9 @@ def _read_record_state(client: BiClients, path: str) -> tuple[Any, Any]:
         wording instead of being misclassified.
     """
     try:
-        raw = client.call("clipstats", path=path)
+        # A new session: the one that wrote last may read old values.
+        with client.fresh_read_session() as fresh:
+            raw = fresh.call("clipstats", path=path)
     except BiError as e:
         if type(e) is BiError:
             # Narrow to text BI actually authored before matching. Two

@@ -30,6 +30,7 @@ half the claim — what matters is whether admin credentials get spent.
 
 from __future__ import annotations
 
+import contextlib
 import sys
 
 import pytest
@@ -76,6 +77,9 @@ class _CountingClients(BiClients):
         self.admin_calls: list[tuple[str, dict]] = []
 
     # `clipstats` goes through `call`; `update` through `call_raw`.
+    def fresh_read_session(self):  # type: ignore[override]
+        return contextlib.nullcontext(self)
+
     def call(self, cmd: str, **kw):  # type: ignore[override]
         assert cmd == "clipstats"
         return {"data": {"memo": self._memo, "flags": 0}}
@@ -252,6 +256,7 @@ def test_degenerate_path_still_remaps_a_genuine_not_a_clip(needle: str) -> None:
         "data": {"reason": "Clip not BVR"},
     }
     with pytest.raises(BiBadRequest):
+        c.new_session = lambda: contextlib.nullcontext(c)  # type: ignore[method-assign]
         _read_record_state(BiClients(read=c, admin=None), needle)
 
 

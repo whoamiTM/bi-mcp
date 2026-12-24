@@ -157,6 +157,9 @@ class _Record:
     def call(self, cmd, **kw):
         return self._read()
 
+    def fresh_read_session(self):
+        return contextlib.nullcontext(self)
+
     def _read(self):
         reply = self.reads.pop(0)
         if isinstance(reply, Exception):
