@@ -293,9 +293,6 @@ When `verified=false`, look at `verify_error_kind`:
 - `verify_auth_blip` — fresh admin login failed. **If this recurs across
   calls, investigate `BI_ADMIN_USER`/`BI_ADMIN_PASS`** (rotation,
   lockout) rather than treating as transient.
-- `verify_inconclusive` — `reset` only: the first check came back too late
-  to see the stream dip (a slow login). Check the camera before resetting it
-  again.
 - `verify_unreachable` — network blip / BI restart. Almost always
   transient; one retry is usually fine, but still re-read first to avoid
   duplicating non-idempotent side effects.
@@ -306,7 +303,8 @@ When `verified=false`, look at `verify_error_kind`:
   `bi_set_profile` returns it on a profile mismatch or an unchanged `lock`
   after `-1` (a second `-1` toggles again). `bi_set_camera` returns it for
   any post-read mismatch (profile, lock, op value) and for
-  a `reset` with no stream dip, with `previous` intact. For `lock=false`
+  a `reset` with no stream dip (the reads may just have missed it: check the
+  camera before resetting it again), with `previous` intact. For `lock=false`
   coerced to BI's sticky `lock=2` or `profile=-1` coerced to the global, the
   `verify_error` text names the way out: enable=false, then enable=true.
 

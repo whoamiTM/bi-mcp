@@ -45,11 +45,11 @@ class _Clients(BiClients):
         read = BiClient("host", 81, "u", "p")
         read.session = "s"
         read.login_data = {"admin": False}
-        read.login = lambda: None  # type: ignore[method-assign]
+        read._handshake = lambda: None  # type: ignore[method-assign]
         admin = BiClient("host", 81, "au", "ap")
         admin.session = "as"
         admin.login_data = {"admin": True}
-        admin.login = lambda: None  # type: ignore[method-assign]
+        admin._handshake = lambda: None  # type: ignore[method-assign]
         super().__init__(read=read, admin=admin)
         self._reason = reason
         self._camlist = camlist if camlist is not None else CAMLIST

@@ -257,13 +257,13 @@ def test_set_camera_rename_blank_refused() -> None:
 
 
 class _ResetStub(_Stub):
-    """Camera drops 1 s after the reset and is back at 5 s. The first verify
-    read answers only after ``delay`` seconds, e.g. queued behind a slow login."""
+    """Camera drops 1 s after the reset and is back at 5 s. ``delays`` are how
+    long the first verify reads take, e.g. queued behind a slow login."""
 
-    def __init__(self, monkeypatch, delay: float):
+    def __init__(self, monkeypatch, delays):
         super().__init__(pre=[{"optionValue": "Cam", "optionDisplay": "Cam", "isOnline": True}])
         self.now = 0.0
-        self.delay = delay
+        self.delays = list(delays)
         monkeypatch.setattr("time.monotonic", lambda: self.now)
         monkeypatch.setattr("time.sleep", self._advance)
 
@@ -271,22 +271,23 @@ class _ResetStub(_Stub):
         self.now += seconds
 
     def verify_call(self, fresh, cmd, **kw):
-        self.now += self.delay
-        self.delay = 0.0
+        self.now += self.delays.pop(0) if self.delays else 0.0
         return [{"optionValue": "Cam", "isOnline": not 1 <= self.now < 5}]
 
 
-def test_reset_checked_too_late_is_inconclusive_not_ignored(monkeypatch) -> None:
-    """Saying "silently ignored" here would invite a second reset."""
-    st = _ResetStub(monkeypatch, delay=6.0)
+@pytest.mark.parametrize("delays", [[6.0], [0.1, 6.0]])
+def test_missed_reset_dip_is_not_reported_as_ignored(monkeypatch, delays) -> None:
+    """The reset worked and the reads missed it. Claiming BI ignored it would
+    invite a second reset."""
+    st = _ResetStub(monkeypatch, delays)
     out = tm._tool_set_camera(st, {"camera": "Cam", "reset": True})
     assert len(st.writes) == 1
     assert out["ok"] is True
     assert out["verified"] is False
-    assert out["verify_error_kind"] == "verify_inconclusive"
-    assert "silently ignored" not in str(out)
+    assert "ignored" not in out["verify_error"]
+    assert "before resetting it again" in out["verify_error"]
 
 
-def test_reset_checked_in_time_is_verified(monkeypatch) -> None:
-    out = tm._tool_set_camera(_ResetStub(monkeypatch, delay=0.1), {"camera": "Cam", "reset": True})
+def test_reset_dip_seen_is_verified(monkeypatch) -> None:
+    out = tm._tool_set_camera(_ResetStub(monkeypatch, [0.1]), {"camera": "Cam", "reset": True})
     assert out["verified"] is True

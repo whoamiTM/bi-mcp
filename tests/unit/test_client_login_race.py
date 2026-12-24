@@ -129,7 +129,7 @@ def test_same_client_queued_behind_a_stalled_login_gives_up(
         self.session = "fresh"
         return {}
 
-    monkeypatch.setattr(BiClient, "login", login)
+    monkeypatch.setattr(BiClient, "_handshake", login)
     c = BiClient(host="test", port=81, user="read", password="p", timeout=0.1)
     c.session = held
 
@@ -163,7 +163,7 @@ def test_concurrent_first_calls_share_one_login(
         self.session = "s1"
         return {}
 
-    monkeypatch.setattr(BiClient, "login", login)
+    monkeypatch.setattr(BiClient, "_handshake", login)
     monkeypatch.setattr(BiClient, "_post", lambda self, body: {"result": "success", "data": {}})
     monkeypatch.setattr(BiClient, "_get_raw", lambda self, path, params: (b"x", "image/jpeg", 200))
     c = BiClient(host="test", port=81, user="read", password="p")
@@ -228,7 +228,7 @@ def test_concurrent_first_use_through_the_pair_shares_one_login(
         self.session = "s1"
         return self.login_data
 
-    monkeypatch.setattr(BiClient, "login", handshake)
+    monkeypatch.setattr(BiClient, "_handshake", handshake)
     read = BiClient(host="test", port=81, user="read", password="p")
     admin = BiClient(host="test", port=81, user="admin", password="p")
     clients = BiClients(read, admin if separate_admin else None)
@@ -275,9 +275,9 @@ def test_session_is_published_only_with_its_login_data(monkeypatch: pytest.Monke
     assert published == [{"admin": False}, {"admin": False}]
 
 
-def test_nothing_calls_login_directly() -> None:
-    """Every caller goes through ``ensure_login``; a direct ``login()`` runs a
-    redundant handshake that queues other callers behind it."""
+def test_nothing_runs_the_handshake_directly() -> None:
+    """Every caller goes through ``ensure_login``; a direct
+    ``_handshake()`` could overlap another one."""
     src = Path(bi_mcp.__file__).parent
     calls = []
     for f in sorted(src.rglob("*.py")):
@@ -288,23 +288,45 @@ def test_nothing_calls_login_directly() -> None:
                     for c in ast.walk(fn)
                     if isinstance(c, ast.Call)
                     and isinstance(c.func, ast.Attribute)
-                    and c.func.attr == "login"
+                    and c.func.attr == "_handshake"
                 ]
     assert calls == [("client.py", "_relogin")]
 
 
-def test_lock_wait_uses_the_clients_own_timeout() -> None:
-    class BusyLock:
-        def acquire(self, timeout: float) -> bool:
-            self.timeout = timeout
-            return False
+class _BusyLock:
+    """Never free; ``meanwhile`` runs while the caller waits for it."""
 
-    lock = BusyLock()
+    def __init__(self, meanwhile=lambda: None) -> None:
+        self.waits: list[float] = []
+        self._meanwhile = meanwhile
+
+    def acquire(self, timeout: float) -> bool:
+        self.waits.append(timeout)
+        self._meanwhile()
+        return False
+
+
+def test_login_waits_once_for_the_clients_own_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    lock = _BusyLock()
+    monkeypatch.setattr(client_mod, "_LOGIN_LOCK", lock)
     c = BiClient(host="test", port=81, user="read", password="p", timeout=3.5)
     with pytest.raises(BiUnreachable):
-        with c._hold(lock):  # type: ignore[arg-type]
-            pass
-    assert lock.timeout == 3.5
+        c.ensure_login()
+    assert lock.waits == [3.5]
+
+
+@pytest.mark.parametrize("held", [None, "stale"])
+def test_giving_up_on_the_lock_still_uses_a_peers_login(
+    monkeypatch: pytest.MonkeyPatch, held: str | None
+) -> None:
+    """Another caller on this client logged in, then a different client took
+    the lock next and stalled: there is a good session, so no error."""
+    c = BiClient(host="test", port=81, user="read", password="p")
+    c.session = held
+    monkeypatch.setattr(
+        client_mod, "_LOGIN_LOCK", _BusyLock(lambda: setattr(c, "session", "peer"))
+    )
+    assert c._relogin(held) == "peer"
 
 
 def test_relogin_also_takes_the_process_wide_lock() -> None:
@@ -346,7 +368,7 @@ def _fresh_pair(monkeypatch: pytest.MonkeyPatch) -> BiClients:
         self.session = "s1"
         return self.login_data
 
-    monkeypatch.setattr(BiClient, "login", handshake)
+    monkeypatch.setattr(BiClient, "_handshake", handshake)
     monkeypatch.setattr(BiClient, "_post", lambda self, body: {"result": "success", "data": []})
     return BiClients(BiClient(host="test", port=81, user="read", password="p"), None)
 
@@ -364,19 +386,3 @@ def test_cli_check_logs_in_and_reports_the_version(
     monkeypatch.setattr("bi_mcp.cli.from_env", lambda: pair)
     assert cli_main(["check"]) == 0
     assert "5.9.9.71" in capsys.readouterr().out
-
-
-def test_logging_in_waits_on_one_lock_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Two locks in a row would each allow a full timeout."""
-    waits: list[object] = []
-    real_hold = BiClient._hold
-
-    def hold(self: BiClient, *args: object):
-        waits.append(args)
-        return real_hold(self, *args)
-
-    bi = _FakeBi()
-    monkeypatch.setattr(BiClient, "_hold", hold)
-    monkeypatch.setattr(BiClient, "_post", lambda self, body: bi.post(self, body))
-    BiClient(host="test", port=81, user="read", password="p").ensure_login()
-    assert len(waits) == 1

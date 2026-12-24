@@ -46,7 +46,7 @@ def _clients(reason: str) -> BiClients:
     c = BiClient("host", 81, "u", "p")
     c.session = "sess"
     c.login_data = {"admin": True}
-    c.login = lambda: None  # type: ignore[method-assign]
+    c._handshake = lambda: None  # type: ignore[method-assign]
     c._post = lambda body: {"result": "fail", "data": {"reason": reason}}  # type: ignore[method-assign]
     return BiClients(read=c, admin=None)
 
@@ -116,7 +116,7 @@ def test_typed_subclass_still_propagates_untouched() -> None:
     c = BiClient("host", 81, "u", "p")
     c.session = "sess"
     c.login_data = {"admin": True}
-    c.login = lambda: None  # type: ignore[method-assign]
+    c._handshake = lambda: None  # type: ignore[method-assign]
 
     def _boom(body):  # noqa: ANN001, ARG001
         raise BiUnreachable("Blue Iris cmd=clipstats failed: clip not bvr")
@@ -174,7 +174,7 @@ def test_success_path_returns_memo_and_flags() -> None:
     c = BiClient("host", 81, "u", "p")
     c.session = "sess"
     c.login_data = {"admin": True}
-    c.login = lambda: None  # type: ignore[method-assign]
+    c._handshake = lambda: None  # type: ignore[method-assign]
     c._post = lambda body: {  # type: ignore[method-assign]
         "result": "success",
         "data": {"memo": "hello", "flags": 3},

@@ -65,11 +65,11 @@ class _CountingClients(BiClients):
         read = BiClient("host", 81, "u", "p")
         read.session = "sess"
         read.login_data = {"admin": False}
-        read.login = lambda: None  # type: ignore[method-assign]
+        read._handshake = lambda: None  # type: ignore[method-assign]
         admin = BiClient("host", 81, "au", "ap")
         admin.session = "asess"
         admin.login_data = {"admin": True}
-        admin.login = lambda: None  # type: ignore[method-assign]
+        admin._handshake = lambda: None  # type: ignore[method-assign]
         super().__init__(read=read, admin=admin)
         self._reason = reason
         self._memo = memo
@@ -246,7 +246,7 @@ def test_degenerate_path_still_remaps_a_genuine_not_a_clip(needle: str) -> None:
     c = BiClient("host", 81, "u", "p")
     c.session = "sess"
     c.login_data = {"admin": True}
-    c.login = lambda: None  # type: ignore[method-assign]
+    c._handshake = lambda: None  # type: ignore[method-assign]
     c._post = lambda body: {  # type: ignore[method-assign]
         "result": "fail",
         "data": {"reason": "Clip not BVR"},

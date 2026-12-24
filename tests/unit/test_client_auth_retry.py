@@ -61,7 +61,7 @@ def _client(monkeypatch, post_responses: list[dict]) -> tuple[BiClient, dict]:
         return self.login_data
 
     monkeypatch.setattr(BiClient, "_post", fake_post)
-    monkeypatch.setattr(BiClient, "login", fake_login)
+    monkeypatch.setattr(BiClient, "_handshake", fake_login)
     c.session = "sess1"  # pretend already logged in
     return c, calls
 
@@ -192,7 +192,7 @@ def test_login_raising_mid_retry_propagates(monkeypatch) -> None:
         calls["login"] += 1
         raise BiAuthFailed("Blue Iris rejected login: bad password")
 
-    monkeypatch.setattr(BiClient, "login", failing_login)
+    monkeypatch.setattr(BiClient, "_handshake", failing_login)
     with pytest.raises(BiAuthFailed, match="rejected login"):
         c.call("status")
     assert _counts(calls) == {"post": 1, "login": 1}
@@ -888,7 +888,7 @@ def test_overlapping_relogins_never_repost_with_a_cleared_session(monkeypatch) -
         return self.login_data
 
     monkeypatch.setattr(BiClient, "_post", fake_post)
-    monkeypatch.setattr(BiClient, "login", fake_login)
+    monkeypatch.setattr(BiClient, "_handshake", fake_login)
 
     results: dict[str, object] = {}
 
@@ -924,7 +924,7 @@ def test_login_rejection_with_non_dict_data_raises_auth_failed(monkeypatch) -> N
     ]
     monkeypatch.setattr(BiClient, "_post", lambda self, body: replies.pop(0))
     with pytest.raises(BiAuthFailed) as exc_info:
-        c.login()
+        c.ensure_login()
     assert "locked out" in str(exc_info.value)
 
 

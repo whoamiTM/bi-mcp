@@ -641,35 +641,16 @@ class BiClient:
     def ensure_login(self) -> dict[str, Any]:
         """Log in unless there is a session already; return the login data.
 
-        Use this, not ``login()``: handshakes never overlap, and concurrent
-        callers share one.
+        Handshakes never overlap, and concurrent callers share one.
         """
         if not self.session:
             self._relogin(None)
         return self.login_data or {}
 
-    @contextlib.contextmanager
-    def _hold(self, lock: threading.Lock) -> Iterator[None]:
-        """Hold the login lock, waiting for it at most the HTTP timeout.
-
-        If BI is hanging, each queued login would otherwise wait out every one
-        ahead of it before its own HTTP timeout even starts.
-        """
-        if not lock.acquire(timeout=self._timeout):
-            raise BiUnreachable(
-                f"Blue Iris at {self.host}:{self.port} timed out: still queued "
-                f"behind other logins after {self._timeout:g}s"
-            )
-        try:
-            yield
-        finally:
-            lock.release()
-
-    def login(self) -> dict[str, Any]:
+    def _handshake(self) -> dict[str, Any]:
         """Perform the two-step MD5 handshake. Returns the login response ``data``.
 
-        Takes no lock itself; everything goes through ``ensure_login()`` or
-        ``_relogin()``.
+        Only ``_relogin()`` may call this: it holds ``_LOGIN_LOCK``.
         """
         log.debug("Login step 1: requesting session for user=%s", self.user)
         # Deliberately _post, NOT _call_with_auth_retry: step 1's fail reply
@@ -758,11 +739,25 @@ class BiClient:
         instead of minting another. The token is never blanked first, so no
         concurrent reader can pick up ``None``, and the caller retries with
         the value returned here rather than re-reading the shared field.
+
+        Waits for the lock at most the HTTP timeout: if BI is hanging, each
+        queued login would otherwise wait out every one ahead of it first.
         """
-        with self._hold(_LOGIN_LOCK):
+        if not _LOGIN_LOCK.acquire(timeout=self._timeout):
+            # A caller on this client may have logged in before a different
+            # client took the lock.
+            if self.session and self.session != stale:
+                return self.session
+            raise BiUnreachable(
+                f"Blue Iris at {self.host}:{self.port} timed out: still queued "
+                f"behind other logins after {self._timeout:g}s"
+            )
+        try:
             if not self.session or self.session == stale:
-                self.login()
+                self._handshake()
             return self.session
+        finally:
+            _LOGIN_LOCK.release()
 
     def call(self, cmd: str, **payload: Any) -> Any:
         """Call a Blue Iris JSON cmd. Logs in lazily, retries once on session expiry."""

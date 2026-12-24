@@ -42,7 +42,7 @@ def _clients(fail_data: dict, *, exc: BaseException | None = None) -> BiClients:
     c = BiClient("host", 81, "u", "p")
     c.session = "sess"
     c.login_data = {"clipcreate": True, "admin": True}
-    c.login = lambda: None  # type: ignore[method-assign]
+    c._handshake = lambda: None  # type: ignore[method-assign]
     if exc is not None:
         def _boom(body):  # noqa: ANN001, ARG001
             raise exc
@@ -280,7 +280,7 @@ class _CountingClients:
             self.posts += 1
             return {"result": "fail", "data": dict(fail_data)}
 
-        c.login = _login  # type: ignore[method-assign]
+        c._handshake = _login  # type: ignore[method-assign]
         c._post = _post  # type: ignore[method-assign]
         self.clients = BiClients(read=c, admin=None)
 
