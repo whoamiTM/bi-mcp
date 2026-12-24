@@ -187,7 +187,7 @@ def test_name_stays_taken_before_bi_lists_it(monkeypatch, fails) -> None:
 
 
 def test_cut_off_record_refuses_until_it_is_old(monkeypatch) -> None:
-    rl.LOCK_PATH.write_text('[{"camera": "A", "na')
+    rl.LOCK_PATH.with_suffix(".json").write_text('[{"camera": "A", "na')
     bi = _Bi()
     with pytest.raises(BiError, match="Nothing was sent"):
         _rename(_Client(bi), "B", "New")
@@ -195,6 +195,25 @@ def test_cut_off_record_refuses_until_it_is_old(monkeypatch) -> None:
     later = time.time() + rl.PENDING_S + 1
     monkeypatch.setattr("time.time", lambda: later)
     assert _rename(_Client(bi), "B", "New")["ok"] is True
+
+
+@pytest.mark.parametrize("step", ["os.replace", "pathlib.Path.write_text"])
+def test_failed_record_refuses_and_keeps_earlier_ones(monkeypatch, step) -> None:
+    """A full disk must not forget a name BI has not listed yet."""
+    bi = _Bi()
+    _rename(_Client(bi), "A", "Same")
+    bi.names["A"] = "Cam A"
+
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as m:
+        m.setattr(step, full)
+        with pytest.raises(BiError, match="Nothing was sent"):
+            _rename(_Client(bi), "B", "Other")
+    with pytest.raises(BiError, match="Nothing was sent"):
+        _rename(_Client(bi), "B", "Same")
+    assert bi.writes == [("A", "Same")]
 
 
 @pytest.mark.parametrize("name", ["Cam B\x00", "Cam B\\Motion", "Cam\nB"])
@@ -206,7 +225,12 @@ def test_rename_refuses_names_that_could_reach_another_key(name) -> None:
 
 
 def test_default_lock_is_one_absolute_path_and_outlasts_a_rename() -> None:
-    code = "from bi_mcp import rename_lock as rl; print(rl.LOCK_PATH)"
+    code = (
+        "from platformdirs import user_cache_path\n"
+        "from bi_mcp import rename_lock as rl\n"
+        "assert user_cache_path('bi-mcp') not in rl.LOCK_PATH.parents\n"
+        "print(rl.LOCK_PATH)"
+    )
     paths = {
         subprocess.run(
             [sys.executable, "-c", code], cwd=cwd, capture_output=True, text=True, check=True
@@ -399,6 +423,16 @@ def test_update_record_unreadable_post_read_without_flag_intent() -> None:
         _Record([]), {"path": "@1", "memo": "new", "preserve_flagged": False}
     )
     assert out["verify_error_kind"] == "verify_error"
+
+
+@pytest.mark.parametrize("before, after", [(2, None), (None, 2)])
+def test_update_record_unchecked_flags_are_not_verified(before, after) -> None:
+    st = _Record({"memo": "new", "flags": after})
+    st.reads[0] = {"memo": "old", "flags": before}
+    out = tm._tool_update_record(st, {"path": "@1", "memo": "new", "preserve_flagged": False})
+    assert out["verified"] is False
+    assert out["verify_error_kind"] == "verify_error"
+    assert out["previous_memo"] == "old"
 
 
 def test_update_record_reports_every_mismatch() -> None:

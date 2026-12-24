@@ -1084,6 +1084,18 @@ def _tool_update_record(client: BiClients, args: dict) -> Any:
         not flagged_was_preserved
         and "flags_on" not in intent
         and "flags_off" not in intent
+        and not problems
+    ):
+        if not isinstance(previous_flags, int) or not isinstance(post_flags, int):
+            verify_error_kind = "verify_error"
+            problems.append(
+                f"clipstats gave no usable flags (before={previous_flags!r}, "
+                f"after={post_flags!r}), so side effects on them can't be ruled out."
+            )
+    if (
+        not flagged_was_preserved
+        and "flags_on" not in intent
+        and "flags_off" not in intent
         and isinstance(previous_flags, int)
         and isinstance(post_flags, int)
     ):

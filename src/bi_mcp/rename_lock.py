@@ -2,11 +2,12 @@
 
 BI accepts duplicate camera names, and a duplicate wiped another camera's
 config on a live install. BI also takes seconds to list a new name, so reading
-the camera list is not enough: each rename first records its name in the lock
-file, where the next rename finds it even if this process has died or BI is
-slow to answer.
+the camera list is not enough: each rename first records its name on disk,
+where the next rename finds it even if this process has died or BI is slow to
+answer. The record is replaced whole, so a crash or full disk leaves the old
+one, and it is not in the cache dir, which cleaners empty.
 
-Covers bi-mcp processes that share a user cache dir. Not another OS user or
+Covers bi-mcp processes that share a user state dir. Not another OS user or
 machine, or a rename made in the BI UI.
 """
 
@@ -19,11 +20,11 @@ import time
 from pathlib import Path
 from typing import BinaryIO, Iterator
 
-from platformdirs import user_cache_dir
+from platformdirs import user_state_dir
 
 from .errors import BiError
 
-LOCK_PATH = Path(user_cache_dir("bi-mcp")) / "rename.lock"
+LOCK_PATH = Path(user_state_dir("bi-mcp")) / "rename.lock"
 
 # A normal rename holds the lock for about 7s (write + verify polls).
 WAIT_S = 30.0
@@ -56,8 +57,8 @@ else:
 class RenameSlot:
     """Held by the running rename. Call ``claim()`` just before the write."""
 
-    def __init__(self, f: BinaryIO) -> None:
-        self._f = f
+    def __init__(self, record: Path) -> None:
+        self._record = record
 
     def claim(self, camera: str, name: str) -> None:
         """Record ``name`` for ``camera``, or raise ``BiError`` if another
@@ -73,31 +74,30 @@ class RenameSlot:
                         "Nothing was sent."
                     )
             recent.append({"camera": camera, "name": name, "at": now})
-            self._f.seek(0)
-            self._f.truncate()
-            self._f.write(json.dumps(recent).encode())
-            self._f.flush()
+            new = self._record.with_suffix(".new")
+            new.write_text(json.dumps(recent), encoding="utf-8")
+            os.replace(new, self._record)
         except OSError as e:
             raise BiError(
-                f"bi_set_camera rename refused: cannot record it in {LOCK_PATH} "
+                f"bi_set_camera rename refused: cannot record it in {self._record} "
                 f"({e}). Nothing was sent."
             ) from e
 
     def _read(self) -> list[dict]:
-        self._f.seek(0)
-        text = self._f.read()
-        if not text:
-            return []
+        try:
+            text = self._record.read_bytes()
+        except FileNotFoundError:
+            return []  # no rename yet
         try:
             return [
                 {"camera": str(e["camera"]), "name": str(e["name"]), "at": float(e["at"])}
                 for e in json.loads(text)
             ]
         except (ValueError, TypeError, KeyError) as e:
-            # Cut off by a crash. A rename may be in flight, so wait it out.
-            if abs(time.time() - os.fstat(self._f.fileno()).st_mtime) < PENDING_S:
+            # Damaged. A rename may be in flight, so wait it out.
+            if abs(time.time() - self._record.stat().st_mtime) < PENDING_S:
                 raise BiError(
-                    f"bi_set_camera rename refused: {LOCK_PATH} is unreadable, so a "
+                    f"bi_set_camera rename refused: {self._record} is unreadable, so a "
                     f"recent rename can't be ruled out. Nothing was sent. Retry in "
                     f"{PENDING_S:g}s."
                 ) from e
@@ -134,6 +134,6 @@ def rename_lock() -> Iterator[RenameSlot]:
                     ) from e
                 time.sleep(0.1)
         try:
-            yield RenameSlot(f)
+            yield RenameSlot(LOCK_PATH.with_suffix(".json"))
         finally:
             _unlock(f)
