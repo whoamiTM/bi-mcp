@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 
+import httpx
 import pytest
 
 from bi_mcp import client as client_mod
@@ -160,55 +161,48 @@ def test_rename_refused_when_the_lock_file_cannot_be_opened(monkeypatch, tmp_pat
     assert bi.writes == []
 
 
-def test_lock_is_held_until_a_timed_out_rename_would_be_visible(monkeypatch) -> None:
-    """BI may have applied a write whose reply timed out."""
-    slept: list[float] = []
-    monkeypatch.setattr(rl, "WAIT_S", 0.0)
-
-    def sleep(seconds):
-        slept.append(seconds)
-        with pytest.raises(BiError, match="another rename"):
-            with rl.rename_lock():
-                pass
-
-    monkeypatch.setattr("time.sleep", sleep)
+@pytest.mark.parametrize("fails", [False, True], ids=["killed", "timed-out"])
+def test_name_stays_taken_before_bi_lists_it(monkeypatch, fails) -> None:
+    """The first process dies, or times out, before BI lists the name."""
     bi = _Bi()
-    bi.write_exc = BiUnreachable("timed out")
-    with pytest.raises(BiUnreachable):
-        _rename(_Client(bi), "A", "New")
-    assert slept and sum(slept) == pytest.approx(rl.SETTLE_S, abs=1)
-    with rl.rename_lock():
-        pass
+    first = _Client(bi)
+
+    def write(cmd, camera, rename):
+        bi.writes.append((camera, rename))  # BI has it, but doesn't list it yet
+        raise BiUnreachable("timed out") if fails else KeyboardInterrupt
+
+    first.admin_call_raw = write
+    with pytest.raises((BiUnreachable, KeyboardInterrupt)):
+        _rename(first, "A", "Same")
+    with pytest.raises(BiError, match="Nothing was sent"):
+        _rename(_Client(bi), "B", " same")
+    assert bi.writes == [("A", "Same")]
+    _rename(_Client(bi), "B", "Else")  # other names, and A itself, are free
+    _rename(_Client(bi), "A", "Same")
+
+    later = time.time() + rl.PENDING_S + 1
+    monkeypatch.setattr("time.time", lambda: later)
+    bi.names = {"A": "Cam A", "B": "Cam B"}
+    assert _rename(_Client(bi), "B", "Same")["ok"] is True
 
 
-@pytest.mark.parametrize("fails", [False, True], ids=["success", "timed-out"])
-def test_settle_time_counts_from_the_end_of_the_write(monkeypatch, fails) -> None:
-    """A 10s write must not use up the settle time before BI applies it."""
-    now = [0.0]
-    monkeypatch.setattr("time.monotonic", lambda: now[0])
-    monkeypatch.setattr("time.sleep", lambda s: now.__setitem__(0, now[0] + s))
+def test_cut_off_record_refuses_until_it_is_old(monkeypatch) -> None:
+    rl.LOCK_PATH.write_text('[{"camera": "A", "na')
     bi = _Bi()
-    client = _Client(bi)
-    write = client.admin_call_raw
-
-    def slow_write(cmd, **kw):
-        now[0] += 10.0
-        if fails:
-            bi.write_exc = BiUnreachable("timed out")
-        return write(cmd, **kw)
-
-    client.admin_call_raw = slow_write
-    with contextlib.suppress(BiUnreachable):
-        _rename(client, "A", "New")
-    assert now[0] == pytest.approx(10.0 + rl.SETTLE_S)
+    with pytest.raises(BiError, match="Nothing was sent"):
+        _rename(_Client(bi), "B", "New")
+    assert bi.writes == []
+    later = time.time() + rl.PENDING_S + 1
+    monkeypatch.setattr("time.time", lambda: later)
+    assert _rename(_Client(bi), "B", "New")["ok"] is True
 
 
-def test_refused_rename_does_not_wait(monkeypatch) -> None:
-    slept: list[float] = []
-    monkeypatch.setattr("time.sleep", slept.append)
-    with pytest.raises(BiBadRequest, match="collides"):
-        _rename(_Client(_Bi()), "A", "Cam B")
-    assert slept == []
+@pytest.mark.parametrize("name", ["Cam B\x00", "Cam B\\Motion", "Cam\nB"])
+def test_rename_refuses_names_that_could_reach_another_key(name) -> None:
+    bi = _Bi()
+    with pytest.raises(BiBadRequest):
+        _rename(_Client(bi), "A", name)
+    assert bi.writes == []
 
 
 def test_default_lock_is_one_absolute_path_and_outlasts_a_rename() -> None:
@@ -220,8 +214,8 @@ def test_default_lock_is_one_absolute_path_and_outlasts_a_rename() -> None:
         for cwd in ("/", None)
     }
     assert len(paths) == 1 and paths.pop().endswith("rename.lock")
-    assert rl.SETTLE_S >= 3  # BI takes 2-3s to show a new name
-    assert rl.WAIT_S > 2 * rl.SETTLE_S
+    assert rl.WAIT_S > 12  # two renames of ~6s each
+    assert rl.PENDING_S > 2 * client_mod.DEFAULT_TIMEOUT
 
 
 # --- reset / reboot ---------------------------------------------------------
@@ -512,3 +506,12 @@ def test_repeated_renames_send_a_rejected_admin_password_once(rejecting) -> None
         with pytest.raises(BiAdminAuthFailed):
             _rename(clients, "A", "New")
     assert state["sent"] == 1
+
+
+@pytest.mark.parametrize("content", [b"[]", b'{"memo": "caf\xe9"}'], ids=["list", "cp1252"])
+def test_malformed_replies_are_bi_errors(monkeypatch, content) -> None:
+    """Anything else escapes the verify handlers and loses the revert data."""
+    client = BiClient(host="t", port=81, user="u", password="p")
+    monkeypatch.setattr(client._http, "post", lambda *a, **k: httpx.Response(200, content=content))
+    with pytest.raises(BiError):
+        client._post({"cmd": "clipstats"})

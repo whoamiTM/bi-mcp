@@ -314,10 +314,12 @@ camera's long or short name (case and surrounding whitespace ignored) is
 refused before anything is sent, as is a rename when camlist can't be read.
 Blue Iris accepts duplicate names, and renaming onto another camera's name,
 even briefly, wiped that camera's config on a live install. Never rename a
-camera "to test" on a production NVR. Renames run one at a time across all
-bi-mcp processes on the machine (a lock file in the user cache dir), so one
-may wait up to 30s and then refuse with nothing sent. Not covered: bi-mcp on
-another machine, or a rename made in the BI UI at the same moment.
+camera "to test" on a production NVR. Renames run one at a time across
+bi-mcp processes sharing a user cache dir, so one may wait up to 30s and then
+refuse with nothing sent. A name just given to one camera is refused for
+another for 2 minutes, even if Blue Iris doesn't list it yet. Names with a
+backslash or control characters are refused. Not covered: bi-mcp under another
+OS user or on another machine, or a rename made in the BI UI at the same moment.
 
 ### Rule 3 — Revert global state before turn end
 

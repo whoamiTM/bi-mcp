@@ -1301,6 +1301,11 @@ def _pick_op(args: dict) -> tuple[str, dict[str, Any]]:
             raise BiBadRequest(
                 f"'rename' must be a non-empty string (got {value!r})"
             )
+        # BI keys its registry by camera name, so a backslash would be a path.
+        if "\\" in value or not value.isprintable():
+            raise BiBadRequest(
+                f"'rename' can't contain a backslash or control characters (got {value!r})"
+            )
         payload["rename"] = value
         op_name = "rename"
     elif op_key == "hide":
@@ -1689,11 +1694,9 @@ def _set_camera(
             )
 
     # ----- Write -----------------------------------------------------------
-    try:
-        raw = client.admin_call_raw("camconfig", camera=camera, **payload)
-    finally:
-        if rename_slot is not None:
-            rename_slot.write_done()
+    if rename_slot is not None:
+        rename_slot.claim(camera, payload["rename"])
+    raw = client.admin_call_raw("camconfig", camera=camera, **payload)
     if raw.get("result") == "fail":
         data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
         reason = data.get("reason") or "unknown"

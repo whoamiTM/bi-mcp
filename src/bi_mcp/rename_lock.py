@@ -1,16 +1,19 @@
-"""One camera rename at a time, across every bi-mcp process on this machine.
+"""One camera rename at a time, and no name handed out twice.
 
 BI accepts duplicate camera names, and a duplicate wiped another camera's
-config on a live install. The collision check only works if no other rename
-lands between reading the camera list and BI showing the new name, so a rename
-holds this lock from before that read until the name has had time to appear.
+config on a live install. BI also takes seconds to list a new name, so reading
+the camera list is not enough: each rename first records its name in the lock
+file, where the next rename finds it even if this process has died or BI is
+slow to answer.
 
-Does not cover bi-mcp on another machine, or a rename made in the BI UI.
+Covers bi-mcp processes that share a user cache dir. Not another OS user or
+machine, or a rename made in the BI UI.
 """
 
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import time
 from pathlib import Path
@@ -24,8 +27,9 @@ LOCK_PATH = Path(user_cache_dir("bi-mcp")) / "rename.lock"
 
 # A normal rename holds the lock for about 7s (write + verify polls).
 WAIT_S = 30.0
-# A new name takes ~2-3s to reach camlist (BI 5.9.9.71); hold for twice that.
-SETTLE_S = 6.0
+# How long a recorded name stays taken. BI normally lists it after 2-3s, and a
+# write can take 10s to time out.
+PENDING_S = 120.0
 
 if os.name == "nt":
     import msvcrt
@@ -50,22 +54,58 @@ else:
 
 
 class RenameSlot:
-    """Held by the running rename. Call ``write_done()`` when the write
-    call ends, even if it raised: a timed-out write may land at the very end."""
+    """Held by the running rename. Call ``claim()`` just before the write."""
 
-    def __init__(self) -> None:
-        self._write_done_at: float | None = None
+    def __init__(self, f: BinaryIO) -> None:
+        self._f = f
 
-    def write_done(self) -> None:
-        self._write_done_at = time.monotonic()
+    def claim(self, camera: str, name: str) -> None:
+        """Record ``name`` for ``camera``, or raise ``BiError`` if another
+        camera was given it recently."""
+        now = time.time()
+        try:
+            recent = [e for e in self._read() if abs(now - e["at"]) < PENDING_S]
+            for e in recent:
+                if e["camera"] != camera and _key(e["name"]) == _key(name):
+                    raise BiError(
+                        f"bi_set_camera rename refused: {name!r} was sent as the new "
+                        f"name of {e['camera']!r} less than {PENDING_S:g}s ago. "
+                        "Nothing was sent."
+                    )
+            recent.append({"camera": camera, "name": name, "at": now})
+            self._f.seek(0)
+            self._f.truncate()
+            self._f.write(json.dumps(recent).encode())
+            self._f.flush()
+        except OSError as e:
+            raise BiError(
+                f"bi_set_camera rename refused: cannot record it in {LOCK_PATH} "
+                f"({e}). Nothing was sent."
+            ) from e
 
-    def settle(self) -> None:
-        """Wait until a write that was sent, even one that errored, is visible."""
-        if self._write_done_at is None:
-            return
-        remaining = SETTLE_S - (time.monotonic() - self._write_done_at)
-        if remaining > 0:
-            time.sleep(remaining)
+    def _read(self) -> list[dict]:
+        self._f.seek(0)
+        text = self._f.read()
+        if not text:
+            return []
+        try:
+            return [
+                {"camera": str(e["camera"]), "name": str(e["name"]), "at": float(e["at"])}
+                for e in json.loads(text)
+            ]
+        except (ValueError, TypeError, KeyError) as e:
+            # Cut off by a crash. A rename may be in flight, so wait it out.
+            if abs(time.time() - os.fstat(self._f.fileno()).st_mtime) < PENDING_S:
+                raise BiError(
+                    f"bi_set_camera rename refused: {LOCK_PATH} is unreadable, so a "
+                    f"recent rename can't be ruled out. Nothing was sent. Retry in "
+                    f"{PENDING_S:g}s."
+                ) from e
+            return []
+
+
+def _key(name: str) -> str:
+    return name.strip().casefold()
 
 
 @contextlib.contextmanager
@@ -93,11 +133,7 @@ def rename_lock() -> Iterator[RenameSlot]:
                         "Retry later."
                     ) from e
                 time.sleep(0.1)
-        slot = RenameSlot()
         try:
-            yield slot
+            yield RenameSlot(f)
         finally:
-            try:
-                slot.settle()
-            finally:
-                _unlock(f)
+            _unlock(f)

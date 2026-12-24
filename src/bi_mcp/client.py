@@ -865,9 +865,12 @@ class BiClient:
             raise BiBadRequest(f"Blue Iris returned HTTP {r.status_code}: {r.text[:200]}")
 
         try:
-            return r.json()
-        except json.JSONDecodeError as e:
+            reply = r.json()
+        except ValueError as e:  # bad JSON, or bytes that aren't UTF-8
             raise BiError(f"Blue Iris returned non-JSON: {r.text[:200]}") from e
+        if not isinstance(reply, dict):
+            raise BiError(f"Blue Iris returned an unexpected reply: {r.text[:200]}")
+        return reply
 
     def __enter__(self) -> "BiClient":
         return self
