@@ -1468,7 +1468,9 @@ def _verify_stream_dip(
 
     budget_s = 10.0
     interval_s = 1.5
-    deadline = time.monotonic() + budget_s
+    start = time.monotonic()
+    deadline = start + budget_s
+    first_sample_s: float | None = None
     samples: list[dict[str, Any]] = []
     # Treat the pre-write isOnline as an implicit first sample so a fast
     # transition (cam offline by the time of our first sample) still counts.
@@ -1477,6 +1479,8 @@ def _verify_stream_dip(
     with client.fresh_admin_session() as fresh:
         while time.monotonic() < deadline:
             raw = client.verify_call(fresh, "camlist")
+            if first_sample_s is None:
+                first_sample_s = time.monotonic() - start
             if isinstance(raw, list):
                 for cam in raw:
                     if isinstance(cam, dict) and cam.get("optionValue") == camera:
@@ -1495,6 +1499,15 @@ def _verify_stream_dip(
                         last_online = current_online
                         break
             time.sleep(interval_s)
+    # A reset can be over by ~T+4s. If the first read came back later than
+    # that (slow login, or queued behind one), a missing dip proves nothing.
+    if op_name == "reset" and not saw_transition and (first_sample_s or 0.0) > 3.0:
+        raise BiVerifyInconclusive(
+            f"reset on {camera!r}: the first check only came back "
+            f"{first_sample_s:.0f}s after the write, too late to rule out that "
+            "the stream dipped and recovered. Check the camera before "
+            "resetting it again."
+        )
     return {"observed_offline_transition": saw_transition, "samples": samples}
 
 

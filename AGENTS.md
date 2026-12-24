@@ -293,6 +293,9 @@ When `verified=false`, look at `verify_error_kind`:
 - `verify_auth_blip` — fresh admin login failed. **If this recurs across
   calls, investigate `BI_ADMIN_USER`/`BI_ADMIN_PASS`** (rotation,
   lockout) rather than treating as transient.
+- `verify_inconclusive` — `reset` only: the first check came back too late
+  to see the stream dip (a slow login). Check the camera before resetting it
+  again.
 - `verify_unreachable` — network blip / BI restart. Almost always
   transient; one retry is usually fine, but still re-read first to avoid
   duplicating non-idempotent side effects.

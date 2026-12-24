@@ -254,3 +254,39 @@ def test_set_camera_rename_blank_refused() -> None:
     with pytest.raises(BiBadRequest):
         tm._tool_set_camera(st, {"camera": "X", "rename": "   "})
     assert st.writes == []
+
+
+class _ResetStub(_Stub):
+    """Camera drops 1 s after the reset and is back at 5 s. The first verify
+    read answers only after ``delay`` seconds, e.g. queued behind a slow login."""
+
+    def __init__(self, monkeypatch, delay: float):
+        super().__init__(pre=[{"optionValue": "Cam", "optionDisplay": "Cam", "isOnline": True}])
+        self.now = 0.0
+        self.delay = delay
+        monkeypatch.setattr("time.monotonic", lambda: self.now)
+        monkeypatch.setattr("time.sleep", self._advance)
+
+    def _advance(self, seconds):
+        self.now += seconds
+
+    def verify_call(self, fresh, cmd, **kw):
+        self.now += self.delay
+        self.delay = 0.0
+        return [{"optionValue": "Cam", "isOnline": not 1 <= self.now < 5}]
+
+
+def test_reset_checked_too_late_is_inconclusive_not_ignored(monkeypatch) -> None:
+    """Saying "silently ignored" here would invite a second reset."""
+    st = _ResetStub(monkeypatch, delay=6.0)
+    out = tm._tool_set_camera(st, {"camera": "Cam", "reset": True})
+    assert len(st.writes) == 1
+    assert out["ok"] is True
+    assert out["verified"] is False
+    assert out["verify_error_kind"] == "verify_inconclusive"
+    assert "silently ignored" not in str(out)
+
+
+def test_reset_checked_in_time_is_verified(monkeypatch) -> None:
+    out = tm._tool_set_camera(_ResetStub(monkeypatch, delay=0.1), {"camera": "Cam", "reset": True})
+    assert out["verified"] is True
