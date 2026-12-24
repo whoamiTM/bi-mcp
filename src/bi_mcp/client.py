@@ -612,10 +612,14 @@ def _classify_fail(resp: dict[str, Any], body: dict[str, Any] | None = None) -> 
     return None
 
 
-def _describe_reply(status: int, ctype: str, body: bytes) -> str:
-    """A reply for an error message, without its text: that can hold the
-    session token, and error messages end up in transcripts and logs."""
-    return f"HTTP {status} ({ctype or 'no content type'}, {len(body)} bytes)"
+def _describe_reply(status: int, body: bytes) -> str:
+    """A reply for an error message, with none of its text, headers included.
+
+    That text can hold the session token, and error messages end up in
+    transcripts and logs. The tools also search error messages for Blue Iris's
+    own reasons ("invalid", "access denied") and would act on a match.
+    """
+    return f"HTTP {status} ({len(body)} bytes)"
 
 
 class BiClient:
@@ -822,13 +826,13 @@ class BiClient:
         if status in (401, 403):
             # Survived a fresh login, so it's not an expired session.
             raise BiBadRequest(
-                f"Blue Iris returned {_describe_reply(status, ctype, body)} on {path} after re-login",
+                f"Blue Iris returned {_describe_reply(status, body)} on {path} after re-login",
                 hint="Blue Iris denied access with a fresh session. The BI user likely "
                 "lacks permission for this camera or resource (Settings > Users).",
             )
         if status >= 400:
             raise BiBadRequest(
-                f"Blue Iris returned {_describe_reply(status, ctype, body)} on {path}"
+                f"Blue Iris returned {_describe_reply(status, body)} on {path}"
             )
         if not body:
             raise BiError(
@@ -861,7 +865,7 @@ class BiClient:
 
     def _post(self, body: dict[str, Any]) -> dict[str, Any]:
         r = self._send("POST", "/json", json=body)
-        got = _describe_reply(r.status_code, r.headers.get("content-type", ""), r.content)
+        got = _describe_reply(r.status_code, r.content)
         if r.status_code >= 500:
             raise BiError(f"Blue Iris returned {got}")
         if r.status_code == 404:

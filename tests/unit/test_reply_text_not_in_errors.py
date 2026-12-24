@@ -21,7 +21,14 @@ import pytest
 from bi_mcp import client as client_mod
 from bi_mcp.client import BiClient, BiClients
 from bi_mcp.errors import BiBadRequest, BiError, BiNotFound, BiUnreachable
-from bi_mcp.tools.tools_cameras import _tool_get_camera_config
+from bi_mcp.tools.tools_cameras import (
+    _CAMCONFIG_FALLBACK_FRAGMENTS,
+    _tool_get_camera_config,
+)
+from bi_mcp.tools.tools_mutations import (
+    _CLIPSTATS_NOT_A_CLIP_FRAGMENTS,
+    _UPDATE_ACCESS_DENIED_FRAGMENTS,
+)
 
 TOKEN = "f00dfacef00dfacef00dfacef00dface"
 
@@ -37,15 +44,27 @@ def _client(*replies: httpx.Response) -> BiClient:
     return c
 
 
-def _reply(status: int, body: bytes, ctype: str | None = "text/plain") -> httpx.Response:
-    headers = {"content-type": ctype} if ctype else {}
-    return httpx.Response(status, content=body, headers=headers)
+# Every phrase a tool looks for in Blue Iris's own failure reasons.
+REASONS = (
+    *_CAMCONFIG_FALLBACK_FRAGMENTS,
+    *_CLIPSTATS_NOT_A_CLIP_FRAGMENTS,
+    *_UPDATE_ACCESS_DENIED_FRAGMENTS,
+)
 
 
-def _assert_message(exc: BaseException, expected: str) -> None:
+def _reply(status: int, body: bytes) -> httpx.Response:
+    """The header holds the token and every reason too: no part of a reply,
+    not just its body, may reach an error."""
+    ctype = f"text/plain; x={TOKEN} {' '.join(REASONS)}"
+    return httpx.Response(status, content=body, headers={"content-type": ctype})
+
+
+def _assert_message(exc: BiError, expected: str) -> None:
     assert str(exc) == expected
     # The chained cause is printed too when this escapes as a traceback.
     assert TOKEN not in "".join(traceback.format_exception(exc))
+    # What the MCP client gets, hint included.
+    assert TOKEN not in str(exc.to_dict())
 
 
 @pytest.mark.parametrize(
@@ -58,10 +77,10 @@ def _assert_message(exc: BaseException, expected: str) -> None:
 )
 def test_unparseable_reply(body, error) -> None:
     with pytest.raises(BiError) as e:
-        _client(_reply(200, body, "text/html"))._post({"cmd": "login"})
+        _client(_reply(200, body))._post({"cmd": "login"})
     _assert_message(
         e.value,
-        f"Blue Iris returned non-JSON: HTTP 200 (text/html, {len(body)} bytes): {error}",
+        f"Blue Iris returned non-JSON: HTTP 200 ({len(body)} bytes): {error}",
     )
 
 
@@ -74,26 +93,26 @@ def test_reply_that_is_not_an_object(value, kind) -> None:
         _client(_reply(200, body))._post({"cmd": "login"})
     _assert_message(
         e.value,
-        f"Blue Iris returned an unexpected reply: HTTP 200 (text/plain, {len(body)} bytes), "
+        f"Blue Iris returned an unexpected reply: HTTP 200 ({len(body)} bytes), "
         f"JSON {kind}",
     )
 
 
 @pytest.mark.parametrize(("status", "kind"), [(503, BiError), (400, BiBadRequest)])
 def test_http_error_on_json(status, kind) -> None:
-    # No content type, and a two-byte character: the length is in bytes.
+    # A two-byte character: the length is in bytes.
     body = f"é session={TOKEN}".encode()
     with pytest.raises(kind) as e:
-        _client(_reply(status, body, None))._post({"cmd": "login"})
+        _client(_reply(status, body))._post({"cmd": "login"})
     _assert_message(
-        e.value, f"Blue Iris returned HTTP {status} (no content type, {len(body)} bytes)"
+        e.value, f"Blue Iris returned HTTP {status} ({len(body)} bytes)"
     )
 
 
 @pytest.mark.parametrize("status", [401, 403])
 def test_image_still_denied_after_relogin(monkeypatch, status) -> None:
     body = f"session={TOKEN}".encode()
-    c = _client(_reply(401, b"first", "text/html"), _reply(status, body))
+    c = _client(_reply(401, b"first"), _reply(status, body))
     c.session = TOKEN
     monkeypatch.setattr(c, "_relogin", lambda _stale: TOKEN)
     with pytest.raises(BiBadRequest) as e:
@@ -101,7 +120,7 @@ def test_image_still_denied_after_relogin(monkeypatch, status) -> None:
     # Describes the second reply, not the first.
     _assert_message(
         e.value,
-        f"Blue Iris returned HTTP {status} (text/plain, {len(body)} bytes) "
+        f"Blue Iris returned HTTP {status} ({len(body)} bytes) "
         "on /image/cam after re-login",
     )
 
@@ -114,7 +133,7 @@ def test_image_http_error(status) -> None:
     with pytest.raises(BiBadRequest) as e:
         c.get_bytes("/image/cam")
     _assert_message(
-        e.value, f"Blue Iris returned HTTP {status} (text/plain, {len(body)} bytes) on /image/cam"
+        e.value, f"Blue Iris returned HTTP {status} ({len(body)} bytes) on /image/cam"
     )
 
 
@@ -207,3 +226,15 @@ def test_parser_errors_are_never_formatted_into_a_message() -> None:
         ]
     assert checked >= 2
     assert not bad, f"client.py lines {bad} use the error itself; use type(e).__name__"
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [(200, b"garbage"), (200, b"[]"), (400, b""), (404, b""), (503, b"")],
+)
+def test_bad_reply_never_reads_as_a_blue_iris_reason(status, body) -> None:
+    """The tools act on these phrases: they fall back to shallow data, or
+    re-send a write as admin."""
+    with pytest.raises(BiError) as e:
+        _client(_reply(status, body))._post({"cmd": "camconfig"})
+    assert [f for f in REASONS if f in str(e.value).lower()] == []
