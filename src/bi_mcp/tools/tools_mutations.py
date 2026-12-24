@@ -933,7 +933,12 @@ def _read_record_state(client: BiClients, path: str) -> tuple[Any, Any]:
 
 
 def _record_problems(
-    payload: dict[str, Any], old_memo: str, old_flags: int, memo: str, flags: int
+    payload: dict[str, Any],
+    old_memo: str,
+    old_flags: int,
+    memo: str,
+    flags: int,
+    preserve_flagged: bool,
 ) -> list[str]:
     """How a record differs from what this write should have left: the old
     record plus the change, and nothing else."""
@@ -958,8 +963,7 @@ def _record_problems(
                 f"requested flag bit {bit} {'OFF' if on else 'ON'} but post-write "
                 f"flags={flags} has it {'ON' if on else 'OFF'}."
             )
-        # No mask is preserve_flagged=false: there, clearing `flagged` is expected.
-        elif bit in names and (mask or names[bit] != "flagged"):
+        elif bit in names and (preserve_flagged or names[bit] != "flagged"):
             side_effects.append(f"{names[bit]} {not on}->{on}")
     if side_effects:
         problems.append(
@@ -980,7 +984,7 @@ def _tool_update_record(client: BiClients, args: dict) -> Any:
     # auto-preserve the `flagged` bit on memo-only writes (see below).
     previous_memo, previous_flags = _read_record_state(client, path)
 
-    # --- Auto-preserve `flagged` on memo-only writes --------------------
+    # --- Auto-preserve `flagged` on memo writes --------------------
     # BI 5.9.9.71 quirk (AGENTS.md Rule 7): sending `update` with only
     # `memo` (no flags/mask) silently clears the `flagged` bit. To avoid
     # losing user curation state on what looks like a harmless memo edit,
@@ -988,7 +992,7 @@ def _tool_update_record(client: BiClients, args: dict) -> Any:
     # its current value whenever:
     #
     #   * the caller is changing memo,
-    #   * the caller did NOT pass any flag args, and
+    #   * the caller did NOT set the `flagged` bit themselves, and
     #   * `preserve_flagged` is not explicitly false.
     #
     # We pin ONLY the `flagged` bit (not all four) because that is the
@@ -1027,12 +1031,13 @@ def _tool_update_record(client: BiClients, args: dict) -> Any:
     if (
         preserve_flagged
         and "memo" in payload
-        and "flags" not in payload
+        and not payload.get("mask", 0) & _FLAG_BITS["flagged"]
     ):
         flagged_bit = _FLAG_BITS["flagged"]
-        was_flagged_on = bool(previous_flags & flagged_bit)
-        payload["mask"] = flagged_bit
-        payload["flags"] = flagged_bit if was_flagged_on else 0
+        payload["mask"] = payload.get("mask", 0) | flagged_bit
+        payload["flags"] = (payload.get("flags", 0) & ~flagged_bit) | (
+            previous_flags & flagged_bit
+        )
         flagged_was_preserved = True
 
     # First try via the read client. If BI rejects with admin-required-style
@@ -1124,7 +1129,9 @@ def _tool_update_record(client: BiClients, args: dict) -> Any:
                 "change can't be confirmed."
             )
         else:
-            problems += _record_problems(payload, previous_memo, previous_flags, post_memo, post_flags)
+            problems += _record_problems(
+                payload, previous_memo, previous_flags, post_memo, post_flags, preserve_flagged
+            )
 
     if args.get("raw"):
         return _raw_reply(
@@ -2133,7 +2140,7 @@ def register() -> None:
             + _WRITE_CONTRACT
             + "**BI 5.9.9.71 quirk**: a memo-only `update` silently clears the "
             "`flagged` bit. To protect curation state, this tool auto-preserves "
-            "the existing `flagged` bit on memo-only writes by default; the response "
+            "the existing `flagged` bit on any memo write that doesn't set it, by default; the response "
             "includes `flagged_auto_preserved: true` when this happens. Pass "
             "`preserve_flagged=false` to opt out (raw BI semantics). A memo or named "
             "flag that changed without being asked for is verified:false. "
@@ -2191,8 +2198,8 @@ def register() -> None:
                 "preserve_flagged": {
                     "type": "boolean",
                     "description": (
-                        "Default true. On memo-only writes (no flag args), the "
-                        "tool auto-pins the `flagged` bit to its current value to "
+                        "Default true. On a memo write that doesn't set `flagged` "
+                        "itself, the tool auto-pins the `flagged` bit to its current value to "
                         "work around a BI 5.9.9.71 quirk that clears it silently. "
                         "Pass false for raw BI semantics."
                     ),

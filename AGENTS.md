@@ -446,14 +446,14 @@ debugging the wire protocol and must show what BI actually returned —
 which, post-graduation, is an error. If you want a clean ok/false signal,
 don't pass `raw=true`.
 
-### Rule 7 — `bi_update_record` auto-preserves `flagged` on memo-only writes
+### Rule 7 — `bi_update_record` auto-preserves `flagged` on memo writes
 
 Verified live 2026-05-20 on BI 5.9.9.71: sending `update` with only
 `memo` (no `flags`/`mask`) **clears the `flagged` bit** on the record as
 a side effect of the BI cmd. Other named bits weren't observed to drift.
 
 To protect curation state, `bi_update_record` **auto-preserves the
-existing `flagged` bit** on memo-only writes by default. The tool
+existing `flagged` bit** on every memo write that doesn't set it, by default. The tool
 pre-reads `flags` via `clipstats`, then synthesizes a `(flags, mask)`
 pair that pins the `flagged` bit to its current value before sending
 `update`. The response includes `flagged_auto_preserved: true` when
@@ -469,9 +469,9 @@ Two opt-outs:
 
 * Pass `preserve_flagged=false` for raw BI semantics (memo-only writes
   will clear flagged again).
-* Pass an explicit flag arg (`flagged=true/false`, `protected`,
-  `archive`, `export_flag`, or raw `flags`+`mask`) and the tool defers
-  to your intent — no auto-preserve, no override.
+* Set the bit yourself (`flagged=true/false`, or a raw `mask` that includes
+  2) and the tool sends what you asked for. Other flag args (`protected`,
+  `archive`, `export_flag`) don't switch auto-preserve off.
 
 The verify step compares the whole record: the memo and all four named bits must
 be the old values plus what you asked for. Anything else that changed comes back

@@ -889,3 +889,49 @@ def test_reset_needs_a_real_online_state(monkeypatch, online) -> None:
     with pytest.raises(BiBadRequest, match="Nothing was sent"):
         CAM(_clients(server, monkeypatch), {"camera": "X", "reset": True})
     assert server.writes == []
+
+
+# --- review round 4: preserve_flagged alone decides what may happen to `flagged`
+
+FLAG_CHANGES = [
+    ({}, 0),
+    ({"flags": 0, "mask": 0}, 0),
+    ({"flags": 2, "mask": 4}, 4),
+    ({"flags": 1, "mask": 1}, 1),
+    ({"protected": True}, PROTECTED),
+    ({"archive": False}, ARCHIVE),
+    ({"flagged": True}, FLAGGED),
+    ({"flagged": False}, FLAGGED),
+    ({"flags": 0, "mask": 6}, 6),
+]
+
+
+@pytest.mark.parametrize("keep", [None, True, False])
+@pytest.mark.parametrize("before", [0, FLAGGED, FLAGGED | PROTECTED | ARCHIVE])
+@pytest.mark.parametrize(("change", "mask"), FLAG_CHANGES)
+def test_a_memo_write_keeps_flagged_unless_told_otherwise(
+    monkeypatch, change, mask, before, keep
+) -> None:
+    server = _Server({"clipstats": {"memo": "old", "flags": before}})
+
+    def on_write(body):
+        """Clears flagged on a memo write unless the mask covers it. Seen live
+        for a memo alone; assumed for a mask without that bit."""
+        sent = body.get("mask", 0)
+        flags = (before & ~sent) | (body.get("flags", 0) & sent)
+        if not sent & FLAGGED:
+            flags &= ~FLAGGED
+        server.state["clipstats"] = {"memo": body["memo"], "flags": flags}
+        return {"result": "success"}
+
+    server.on_write = on_write
+    args = {"path": "@1", "memo": "new", **change}
+    if keep is not None:
+        args["preserve_flagged"] = keep
+    out = RECORD(_clients(server, monkeypatch), args)
+    assert out["verified"] is True
+    pinned = keep is not False and not mask & FLAGGED
+    assert server.writes[0].get("mask", 0) == (mask | FLAGGED if pinned else mask)
+    assert out.get("flagged_auto_preserved", False) is pinned
+    if pinned:
+        assert out["flags"] & FLAGGED == before & FLAGGED
