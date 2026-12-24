@@ -475,7 +475,9 @@ def shape_trigger_result(raw: Any) -> dict[str, Any]:
         out["data"] = data
     if not ok:
         reason = (raw.get("data") or {}).get("reason") if isinstance(raw.get("data"), dict) else None
-        out["reason"] = reason or raw.get("result") or "unknown"
+        out["reason"] = reason or (
+            "unknown" if raw.get("result") == "fail" else _NO_WRITE_RESULT
+        )
     return out
 
 
@@ -491,7 +493,9 @@ def shape_ptz_command_result(raw: Any) -> dict[str, Any]:
     if not ok:
         data = raw.get("data")
         reason = data.get("reason") if isinstance(data, dict) else None
-        out["reason"] = reason or raw.get("result") or "unknown"
+        out["reason"] = reason or (
+            "unknown" if raw.get("result") == "fail" else _NO_WRITE_RESULT
+        )
     return out
 
 

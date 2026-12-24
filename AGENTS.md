@@ -299,6 +299,10 @@ couldn't be undone. `bi_set_camera`, `bi_trigger_camera` and
 `bi_set_ptz_preset` also refuse a name that isn't exactly one camera: missing,
 shared by two cameras (case ignored), or a group.
 
+`bi_trigger_camera`, `bi_set_ptz_preset` and `bi_export_clip` have no previous
+value. If the reply is lost they raise "It may have run": check for the alert,
+the PTZ position or the queued export before sending again.
+
 Every write tool refuses an argument it doesn't know or of the wrong type
 (`profile=true`, a misspelled `protect=true`), with nothing sent, from the MCP
 server and the command line alike.

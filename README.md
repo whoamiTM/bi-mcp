@@ -291,7 +291,9 @@ pytest tests/ -q
 18 read tools register by default. The 6 mutating tools register only when
 `BI_MCP_ALLOW_MUTATIONS=1`. Pass `raw=true` on any tool to get the unshaped
 Blue Iris JSON (on `bi_list_alerts`/`bi_list_clips`/`bi_list_log` an explicit
-`limit` still caps the list).
+`limit` still caps the list). On `bi_set_camera`, `bi_set_profile` and
+`bi_update_record` it raises instead when the change couldn't be confirmed; the
+write may still have run.
 
 For the canonical reference with routing tables, error taxonomy, and
 mutation-safety rules, see [AGENTS.md](AGENTS.md).
@@ -320,7 +322,7 @@ mutation-safety rules, see [AGENTS.md](AGENTS.md).
 | `bi_set_ptz_preset` | `ptz` (cmd) | | ✓ | Recall a PTZ preset 1-20 (mutations flag). |
 | `bi_set_profile` | `status` (set) | ✓ | ✓ | Switch active profile (mutations flag). |
 | `bi_export_clip` | `export` | ✓ | ✓ | Async MP4/AVI/WMV export from a clip range (modes: create / status / list). Requires BI user `clipcreate=true`. |
-| `bi_update_record` | `update` | | ✓ | Set memo (≤35 chars) and/or flag bits on one alert or clip @record. Auto-preserves `flagged` on memo-only writes. |
+| `bi_update_record` | `update` | | ✓ | Set memo (≤35 chars) and/or flag bits on one alert or clip @record. Keeps `flagged` on a memo write unless you set it or pass `preserve_flagged=false`. |
 | `bi_set_camera` | `camconfig` | ✓ | ✓ | 9 ops: hide, enable, audio, output, manrec, pause, profile+lock, reset, reboot. All verify post-write. |
 
 ### Enabling mutating tools

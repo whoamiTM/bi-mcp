@@ -26,7 +26,10 @@ from .logging_setup import setup_logging
 # dotenv side-effects must land first.
 
 
-def _parse_kv_args(argv: list[str]) -> dict[str, Any]:
+def _parse_kv_args(argv: list[str], schema: dict[str, Any]) -> dict[str, Any]:
+    """Parse ``--key=value``. Numbers and true/false are converted, except where
+    the tool takes text: a memo of "2024" is not a number."""
+    props = schema.get("properties", {})
     out: dict[str, Any] = {}
     for tok in argv:
         if tok.startswith("--"):
@@ -35,7 +38,9 @@ def _parse_kv_args(argv: list[str]) -> dict[str, Any]:
             out[tok] = True
             continue
         k, v = tok.split("=", 1)
-        if v.lower() in ("true", "false"):
+        if props.get(k, {}).get("type") == "string":
+            out[k] = v
+        elif v.lower() in ("true", "false"):
             out[k] = v.lower() == "true"
         else:
             try:
@@ -68,7 +73,7 @@ def cli_main(argv: list[str]) -> int:
     load_dotenv()
     setup_logging()
 
-    from .tools import TOOL_DESCRIPTIONS, TOOLS, mutations_enabled  # noqa: E402
+    from .tools import TOOL_DESCRIPTIONS, TOOL_SCHEMAS, TOOLS, mutations_enabled  # noqa: E402
 
     if not argv or argv[0] in ("-h", "--help", "help"):
         _print_help(TOOLS, TOOL_DESCRIPTIONS, mutations_enabled())
@@ -139,7 +144,7 @@ def cli_main(argv: list[str]) -> int:
         print("run with --list to see available tools", file=sys.stderr)
         return 1
 
-    args = _parse_kv_args(argv[1:])
+    args = _parse_kv_args(argv[1:], TOOL_SCHEMAS.get(tool_name, {}))
     try:
         client = from_env()
         result = TOOLS[tool_name](client, args)

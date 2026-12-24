@@ -444,7 +444,10 @@ def test_failed_relogin_is_not_a_lost_write(monkeypatch) -> None:
         (-1, 600, -1, True),
         (-1, -1, -1, True),
         (2, -1, -1, False),
-        (-1, 600, 99999, True),
+        (-1, 600, 99999, False),
+        (-1, 0, 30, False),
+        (1, 0, -1, False),
+        (2, -1, 299, True),
         (1, 0, None, None),
         (1, 0, True, None),
     ],
@@ -1032,3 +1035,112 @@ def test_trigger_and_ptz_need_exactly_one_camera(
         write_tools[name](_clients(server, monkeypatch), GOOD_ARGS[name])
     assert str(e.value) == name + (message if message.startswith(":") else f" {message}")
     assert server.writes == []
+
+
+# --- second review, round 1 ---------------------------------------------------
+
+@pytest.mark.parametrize(
+    ("names", "asked"),
+    [
+        (["Inactive", "Home", "Away", "", ""], ""),
+        (["Inactive", "Home", "Away", " "], " "),
+        (["Inactive", "Home", "Away", "Away"], "Away"),
+        (["Inactive", "Home"], "Away"),
+    ],
+    ids=["blank", "space", "shared", "missing"],
+)
+def test_profile_name_must_match_exactly_one(monkeypatch, write_tools, names, asked) -> None:
+    server = _Server(_state())
+    clients = _clients(server, monkeypatch)
+    clients.read.login_data["profiles"] = names
+    with pytest.raises(BiBadRequest) as e:
+        write_tools["bi_set_profile"](clients, {"profile": asked})
+    assert str(e.value) == (
+        f"Profile name {asked!r} doesn't match exactly one profile. Nothing was sent. Use "
+        f"the profile number instead. Available: {names!r}"
+    )
+    assert server.writes == []
+
+
+def test_unique_profile_name_still_works(monkeypatch, write_tools) -> None:
+    server = _Server(_state())
+    server.on_write = lambda b: _land(server, b) or {"result": "success"}
+    clients = _clients(server, monkeypatch)
+    clients.read.login_data["profiles"] = ["Inactive", "Home", "Away", "", ""]
+    assert write_tools["bi_set_profile"](clients, {"profile": "Away"})["verified"] is True
+    assert server.writes[0]["profile"] == 2
+
+
+@pytest.mark.parametrize("raw", [False, True], ids=["shaped", "raw"])
+@pytest.mark.parametrize("lost", LOST.values(), ids=LOST.keys())
+@pytest.mark.parametrize(
+    ("name", "check"),
+    [
+        ("bi_trigger_camera", "Look for the alert with bi_list_alerts before triggering again."),
+        ("bi_set_ptz_preset", "Check bi_get_ptz_status before sending it again."),
+        ("bi_export_clip", "Look for the job with mode='list' before exporting again."),
+    ],
+)
+def test_lost_reply_without_a_previous_value_says_it_may_have_run(
+    monkeypatch, write_tools, name, check, lost, raw
+) -> None:
+    server = _Server(_state(), lost)
+    with pytest.raises(BiError) as e:
+        write_tools[name](_clients(server, monkeypatch), {**GOOD_ARGS[name], "raw": raw})
+    message = str(e.value)
+    assert message.startswith(f"{name}: the write was sent, but its reply was lost (")
+    assert WHY[lost] in message
+    assert message.endswith(f"). It may have run. {check}")
+    assert e.value.hint == "Don't resend it blindly: a second one may run as well."
+    assert len(server.writes) == 1
+
+
+@pytest.mark.parametrize("name", ["bi_trigger_camera", "bi_set_ptz_preset"])
+def test_unclear_reply_says_check_first(monkeypatch, write_tools, name) -> None:
+    server = _Server(_state(), lambda _b: {})
+    out = write_tools[name](_clients(server, monkeypatch), GOOD_ARGS[name])
+    assert out["ok"] is False
+    assert out["reason"] == shapers._NO_WRITE_RESULT
+
+
+@pytest.mark.parametrize(
+    ("tok", "want"),
+    [
+        ("--memo=2024", "2024"),
+        ("--memo=true", "true"),
+        ("--camera=101", "101"),
+        ("--preset=3", 3),
+        ("--raw=true", True),
+        ("--raw", True),
+        ("--profile=2", 2),
+        ("--profile=Away", "Away"),
+        ("--unknown=5", 5),
+    ],
+)
+def test_cli_keeps_text_arguments_as_text(tok, want) -> None:
+    from bi_mcp.cli import _parse_kv_args
+
+    schema = {
+        "properties": {
+            "memo": {"type": "string"}, "camera": {"type": "string"},
+            "preset": {"type": "integer"}, "raw": {"type": "boolean"},
+            "profile": {"type": ["integer", "string"]},
+        }
+    }  # fmt: skip
+    (value,) = _parse_kv_args([tok], schema).values()
+    assert value == want and type(value) is type(want)
+
+
+def test_cli_passes_the_tool_schema(monkeypatch, capsys) -> None:
+    from bi_mcp import cli
+    from bi_mcp import tools as pkg
+
+    seen = {}
+    schema = {"properties": {"camera": {"type": "string"}, "limit": {"type": "integer"}}}
+    monkeypatch.setitem(pkg.TOOLS, "bi_fake", lambda _c, args: seen.update(args))
+    monkeypatch.setitem(pkg.TOOL_SCHEMAS, "bi_fake", schema)
+    monkeypatch.setattr(cli, "from_env", lambda: None)
+    monkeypatch.setattr(cli, "load_dotenv", lambda: None)  # the real one has credentials
+    monkeypatch.setattr(cli, "setup_logging", lambda: None)
+    assert cli.cli_main(["bi_fake", "--camera=101", "--limit=5"]) == 0
+    assert seen == {"camera": "101", "limit": 5}

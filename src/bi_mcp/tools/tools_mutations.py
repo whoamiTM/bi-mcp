@@ -57,8 +57,9 @@ _WRITE_CONTRACT = (
     "Refused, with nothing sent, if the current value can't be read first. "
     "verified:false (see verify_error_kind) means the change wasn't confirmed; "
     "ok:false means the reply was lost or unclear, so the write may have run. "
-    "With raw=true both raise an error that lists the previous values. In all of "
-    "these cases re-read the state before sending anything again. "
+    "With raw=true both raise an error that lists the previous values (except a "
+    "reboot Blue Iris accepted, where missing the stream drop is normal). In all "
+    "of these cases re-read the state before sending anything again. "
 )
 
 
@@ -76,6 +77,18 @@ def _send_write(send: Any, cmd: str, **payload: Any) -> tuple[dict[str, Any], st
         if not e.reply_lost:
             raise
         return {}, str(e)
+
+
+def _send_once(tool: str, check: str, send: Any, cmd: str, **payload: Any) -> dict[str, Any]:
+    """Send a write that has no previous value to hand back. A lost reply raises,
+    and says the write may have run: these tools act again on a second send."""
+    raw, lost = _send_write(send, cmd, **payload)
+    if lost:
+        raise BiError(
+            f"{tool}: the write was sent, but its reply was lost ({lost}). It may have run. {check}",
+            hint="Don't resend it blindly: a second one may run as well.",
+        )
+    return raw
 
 
 def _raw_reply(tool: str, raw: Any, lost: str | None, problem: str | None, previous: str) -> Any:
@@ -256,7 +269,11 @@ def _tool_trigger_camera(client: BiClients, args: dict) -> Any:
     for k in ("memo", "jpeg"):
         if k in args:
             payload[k] = args[k]
-    raw = client.admin_call_raw("trigger", **payload)
+    raw = _send_once(
+        "bi_trigger_camera",
+        "Look for the alert with bi_list_alerts before triggering again.",
+        client.admin_call_raw, "trigger", **payload,
+    )  # fmt: skip
     if args.get("raw"):
         return raw
     return shapers.shape_trigger_result(raw)
@@ -288,7 +305,11 @@ def _tool_set_ptz_preset(client: BiClients, args: dict) -> Any:
     _find_camera(client.call("camlist"), camera, "bi_set_ptz_preset")
     # Per BI manual § *ptz*: button 101..120 = "Go to preset position 1..20".
     button = 100 + preset_int
-    raw = client.call_raw("ptz", camera=camera, button=button)
+    raw = _send_once(
+        "bi_set_ptz_preset",
+        "Check bi_get_ptz_status before sending it again.",
+        client.call_raw, "ptz", camera=camera, button=button,
+    )  # fmt: skip
     if args.get("raw"):
         return raw
     shaped = shapers.shape_ptz_command_result(raw)
@@ -336,12 +357,12 @@ def _tool_set_profile(client: BiClients, args: dict) -> Any:
         profiles = (client.login_data or {}).get("profiles") or []
         if not isinstance(profiles, list):
             profiles = []
-        try:
-            profile_num = profiles.index(profile)
-        except ValueError as e:
+        if profiles.count(profile) != 1 or not str(profile).strip():
             raise BiBadRequest(
-                f"Profile name '{profile}' not found. Available: {profiles!r}"
-            ) from e
+                f"Profile name {profile!r} doesn't match exactly one profile. Nothing was "
+                f"sent. Use the profile number instead. Available: {profiles!r}"
+            )
+        profile_num = profiles.index(profile)
 
     if not (-1 <= profile_num <= 7):
         raise BiBadRequest(
@@ -713,7 +734,11 @@ def _tool_export_clip(client: BiClients, args: dict) -> Any:
             raw = {"result": "fail", "data": {"reason": str(e)}}
     else:  # create
         payload = _build_export_payload(args)
-        raw = picked.call_raw("export", **payload)
+        raw = _send_once(
+            "bi_export_clip",
+            "Look for the job with mode='list' before exporting again.",
+            picked.call_raw, "export", **payload,
+        )  # fmt: skip
 
     if args.get("raw"):
         return raw
@@ -1603,17 +1628,13 @@ def _usable(op_name: str, value: Any) -> bool:
 
 def _pause_problem(code: int, before: int, after: int) -> str | None:
     """Why the read-back doesn't confirm a pause, or None if it does. It counts
-    down in seconds: 0 is not paused, below 0 is indefinite."""
+    down in seconds: 0 is not paused, -1 is indefinite."""
     if code == 0:
         landed = after == 0
-    elif after == 0:
-        landed = False
-    elif before == 0:
-        landed = True
     elif code == -1:
-        landed = after < 0 or after > before
-    else:  # adds time to a running pause
-        landed = after > before
+        landed = after < 0
+    else:  # adds time
+        landed = after > max(before, 0)
     if landed:
         return None
     return (
@@ -2114,7 +2135,8 @@ def register() -> None:
             "the change actually landed. Same-profile calls (profile==current) "
             "are refused because BI interprets them as 'engage hold' (use -1 "
             "explicitly for that). Returns {ok, verified, profile, lock, "
-            "previous_profile, previous_lock} so the caller can revert either axis. "
+            "previous_profile, previous_lock}. The profile can be set back; a schedule "
+            "hold (lock=1) can't be restored here, so if one is on, ask the user first. "
             + _WRITE_CONTRACT
             + "REVERT BEFORE TURN END unless the user asked for a persistent change. Requires "
             "BI_MCP_ALLOW_MUTATIONS=1."
