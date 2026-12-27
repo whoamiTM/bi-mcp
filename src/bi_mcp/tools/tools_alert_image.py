@@ -154,7 +154,7 @@ def register() -> None:
             "(Separately, low-res thumbnails come from the camera's Hi-res-JPEG "
             "alert setting being off; that's a distinct issue from markup.) The "
             "/alerts/ endpoint only serves what BI stored and ignores w/h/scale "
-            "params. State the source-vs-bug distinction proactively."
+            "params."
         ),
         schema={
             "type": "object",

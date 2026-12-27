@@ -50,7 +50,8 @@ def register() -> None:
         description=(
             "Parse a camera's .reg export and return the requested key subtree. "
             "Use this for what the BI JSON API does NOT expose: trigger zone "
-            "polygons (Motion\\<profile>\\maskbits_*), per-class AI confidence "
+            "polygons (maskbits_* under Motion for profile 1, Motion\\<profile-1> "
+            "for 2+; pass include_masks=true), per-class AI confidence "
             "thresholds (AI\\<profile>\\smartconf), per-preset alert-skip flags "
             "(PTZ\\Presets\\<n>\\noalerts), ONVIF event handlers (camevents\\<n>), "
             "and alert action definitions (Alerts\\OnTrigger). Optional 'key_path' "

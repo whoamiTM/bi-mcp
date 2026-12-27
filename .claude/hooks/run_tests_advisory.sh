@@ -4,8 +4,9 @@
 # Behavior:
 #   • Silent on pass (no output → no extra tokens, no noise).
 #   • Loud on fail (clear header + pytest short summary).
-#   • Exit 0 always — this is advisory, not blocking. Claude sees the
-#     output and decides whether to fix immediately or defer.
+#   • Exit 2 on fail: Claude only sees stderr from a PostToolUse hook that
+#     exits 2. The edit has already happened, so nothing is blocked; Claude
+#     decides whether to fix immediately or defer.
 #
 # Hook payload (PostToolUse) arrives on stdin as JSON. We only care about
 # the edited file path; if it isn't under src/ or tests/, we skip silently.
@@ -39,7 +40,7 @@ esac
 # Pytest must exist — if the venv is gone, surface that once and bail.
 if [[ ! -x "$PYTEST" ]]; then
   echo "⚠️  bi-mcp tests skipped: $PYTEST not found. Run: .venv/bin/pip install 'pytest>=8'" >&2
-  exit 0
+  exit 2
 fi
 
 # Run quietly; capture output so we can decide whether to emit anything.
@@ -50,7 +51,7 @@ if [[ $rc -ne 0 ]]; then
   # Loud header so the failure stands out in the conversation transcript.
   echo "❌ bi-mcp tests FAILED after edit to ${file_path#$REPO_ROOT/}" >&2
   echo "$output" >&2
+  exit 2
 fi
 
-# Always exit 0 — advisory, never blocks the edit.
 exit 0

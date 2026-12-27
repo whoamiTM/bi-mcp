@@ -50,7 +50,7 @@ Pick the area that matches the symptom:
 | Symptom                                | `bi_get_reg` key_path                                |
 | -------------------------------------- | ---------------------------------------------------- |
 | Wrong AI classification / thresholds   | `AI\\<profile>` (smartconf, smartlabels, smartzones) |
-| Trigger zones look wrong               | `Motion\\<profile>` (maskbits_*, objmaxpercent10)    |
+| Trigger zones look wrong               | `Motion` for profile 1, `Motion\\<profile-1>` for 2+ (objmaxpercent10; maskbits_* only with `include_masks=true`) |
 | Alerts not firing during PTZ preset    | `PTZ\\Presets` (noalerts flag per preset)            |
 | Dahua IVS not reaching BI              | `camevents` (ONVIF event handlers)                   |
 | Wrong action (no email/webhook)        | `Alerts\\OnTrigger`                                  |
@@ -105,5 +105,5 @@ User-visible answer should include:
 - ❌ Forming multiple hypotheses and asking the user which to pursue —
   pick one, test it, iterate
 - ❌ Looping `bi_trigger_camera` — one call, observe, move on
-- ❌ Re-fetching `bi_list_cameras` for identity facts already in
-  `project_camera_roster.md`
+- ❌ Re-fetching `bi_list_cameras` for identity facts you
+  already have

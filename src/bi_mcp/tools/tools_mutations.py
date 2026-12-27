@@ -2404,8 +2404,8 @@ def register() -> None:
                     "description": (
                         "Force a camera stream reload (drop+reopen the BI->camera "
                         "connection). For troubleshooting flaky streams. Only accepts "
-                        "true. NOT a counter reset (use bi_list_alerts reset=true "
-                        "for that — separate cmd)."
+                        "true. NOT an alert counter reset (no tool does that; use "
+                        "the BI UI)."
                     ),
                 },
                 "reboot": {
