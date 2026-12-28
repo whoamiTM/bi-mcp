@@ -3,10 +3,11 @@
 Codex stops reading AGENTS.md at 32 KiB by default, without saying so.
 """
 
+import tomllib
 from pathlib import Path
 
 from bi_mcp import shapers
-from bi_mcp.tools import tools_mutations, tools_reg
+from bi_mcp.tools import tools_explain_alert, tools_mutations, tools_reg
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -18,7 +19,9 @@ def test_agents_md_fits_codex_default_limit():
 def test_agents_reference_is_linked_and_shipped():
     assert "](AGENTS-reference.md)" in (ROOT / "AGENTS.md").read_text()
     assert (ROOT / "AGENTS-reference.md").stat().st_size > 0
-    assert '"AGENTS-reference.md"' in (ROOT / "pyproject.toml").read_text()
+    sdist = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["hatch"]["build"]["targets"]["sdist"]
+    assert "AGENTS-reference.md" in sdist["include"]
+    assert "AGENTS-reference.md" not in sdist["exclude"]
 
 
 def _registered(module, name, monkeypatch):
@@ -45,7 +48,7 @@ def test_decoder_note_names_the_file_that_holds_the_table():
     assert "| `diobits`" in (ROOT / "AGENTS-reference.md").read_text()
 
 
-def test_decoder_table_matches_the_code():
+def test_decoder_table_profile_range_matches_the_code():
     assert shapers._PROFILE_LABELS == [str(n) for n in range(8)]
     assert "bits 0-7 → profiles 0-7" in (ROOT / "AGENTS-reference.md").read_text()
 
@@ -63,3 +66,11 @@ def test_unknown_mask_bits_are_dropped_but_kept_in_raw():
     row = shapers._shape_action_entry(0, {"type": 0, "trig_zones": 256})
     assert (row["filters"]["zones"], row["raw"]["trig_zones"]) == ([], 256)
     assert "Unknown bits in a mask are left out" in (ROOT / "AGENTS.md").read_text()
+
+
+def test_explain_alert_chain_shows_no_raw_so_the_manual_points_at_actionset():
+    row = shapers._shape_action_entry(0, {"type": 1, "enabled": 1, "trig_zones": 256})
+    got = tools_explain_alert._build_row_explanation(row, {}, [], None, False)
+    assert got["filters"]["zones"] == []
+    assert "raw" not in got
+    assert "without `raw`: check them against\n`bi_get_actionset`" in (ROOT / "AGENTS.md").read_text()

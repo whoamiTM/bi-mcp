@@ -179,7 +179,9 @@ quoting values from a stale file.
 
 `bi_get_actionset` decodes action `type` 0-13. An unmapped `type` or `protocol` shows as
 `unknown`, an unmapped command as `command_raw`. **Unknown bits in a mask are left out of the
-decoded list**, so check `raw` before reading an empty or short list as "none". Tables:
+decoded list**, so check `raw` before reading an empty or short list as "none".
+`bi_explain_alert_chain` shows the same lists without `raw`: check them against
+`bi_get_actionset`. Tables:
 [AGENTS-reference.md](AGENTS-reference.md).
 
 ### Motion key off-by-one quirk
