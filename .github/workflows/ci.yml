@@ -1,4 +1,4 @@
-# Run the suite once per MCP SDK generation.
+# Run the suite once per MCP SDK generation, plus once on the oldest Python.
 #
 # WHY: src/bi_mcp/server.py supports both SDK generations (1.x low-level
 # decorators, 2.x constructor kwargs). A venv holds one SDK at a time, so
@@ -23,32 +23,39 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Both legs verified locally at these exact versions.
-          - sdk: "1.x"
+          # All legs verified locally at these exact versions.
+          - python: "3.12"
+            sdk: "1.x"
             mcp: "1.27.1"
             expect_generation: "1x"
             # The 13 @_needs_1x_decorator tests MUST execute here: they are
             # the only ones driving the real 1.x decorator, and the sole
             # reason this leg exists.
             require_1x_gated: 13
-          - sdk: "2.x"
+          - python: "3.12"
+            sdk: "2.x"
             mcp: "2.1.1"
             expect_generation: "2x"
             # They correctly skip on 2.x. Asserting 0 pins that too, so a
             # mis-provisioned 2.x leg silently running 1.x also goes red.
             require_1x_gated: 0
+          # The oldest Python `requires-python` allows. 3.11+ stdlib imports
+          # (tomllib) broke tests here that 3.12 could not catch.
+          - python: "3.10"
+            sdk: "2.x"
+            mcp: "2.1.1"
+            expect_generation: "2x"
+            require_1x_gated: 0
 
-    name: py3.12 / mcp ${{ matrix.sdk }}
+    name: py${{ matrix.python }} / mcp ${{ matrix.sdk }}
     steps:
       - uses: actions/checkout@v7
 
-      # The project declares requires-python >=3.10, but 3.12 is what the
-      # local venv runs and what this suite is soaked against. The SDK axis
-      # is the point of this workflow, so the Python axis stays fixed at one
-      # version rather than multiplying legs for no measured risk.
+      # 3.12 is what the local venv runs, so both SDK legs use it. The 3.10
+      # leg covers the `requires-python` floor; versions between are not run.
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
 
       # Dev deps are PEP 735 `[dependency-groups]`, NOT an extra:
       # `pip install -e ".[dev]"` installs NOTHING and exits 0. The correct

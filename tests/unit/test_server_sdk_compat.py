@@ -2021,7 +2021,14 @@ def test_serve_wires_the_refusal_channel_from_the_policies(
 
 def _declared_dependencies() -> list[str]:
     import pathlib
-    import tomllib
+
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # pragma: no cover - 3.10 only
+        try:
+            import tomli as tomllib  # type: ignore[no-redef]
+        except ModuleNotFoundError:
+            pytest.skip("needs tomllib (py3.11+) or tomli to parse pyproject.toml")
 
     root = pathlib.Path(__file__).resolve().parents[2]
     with open(root / "pyproject.toml", "rb") as fh:
