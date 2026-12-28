@@ -177,9 +177,10 @@ quoting values from a stale file.
 
 ### Action-set decoder coverage
 
-`bi_get_actionset` decodes action `type` 0-13. What it cannot decode shows as
-`unknown` (`type`, `protocol`) or as a `*_raw` field (`command_raw`), with the original under
-`raw`. Tables: [AGENTS-reference.md](AGENTS-reference.md).
+`bi_get_actionset` decodes action `type` 0-13. An unmapped `type` or `protocol` shows as
+`unknown`, an unmapped command as `command_raw`. **Unknown bits in a mask are left out of the
+decoded list**, so check `raw` before reading an empty or short list as "none". Tables:
+[AGENTS-reference.md](AGENTS-reference.md).
 
 ### Motion key off-by-one quirk
 
@@ -486,6 +487,11 @@ name rather than expecting prefix-match magic.
 ---
 
 ## Working on the code
+
+**Nothing runs the tests for you.** After your last change to code, tests, these docs or
+`../cam settings/*.reg`, run `.venv/bin/pytest tests -q` in the checkout you edited (about
+2 minutes; a new worktree needs `uv sync` first). Report the result, or say "tests not run".
+CI runs the suite on every push, but without the camera exports.
 
 Naming, adding a tool, tests, CI and version handling: [AGENTS-reference.md](AGENTS-reference.md). Read it before
 editing `src/` or `tests/`. This file stays under 32 KiB, where Codex stops reading.

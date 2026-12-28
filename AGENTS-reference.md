@@ -12,7 +12,7 @@ operating rules. Read the section you need.
 jaydeel's authoritative PowerShell decoders on ipcamtalk thread 85627
 (2026-05-21), and closed out 2026-05-24 by diffing a throwaway clone
 fixture with one row of every action kind (`cam settings/clone_seccam_10_test.reg`
-in the parent repo, commit `d43b63f`). All 13 action kinds in BI 5.9.9.71
+in the parent repo, commit `d43b63f`). All 14 action kinds in BI 5.9.9.71
 now have per-type payload decoders. The `type` integers in use are
 0-13 (12 = do_command); 14+ unused. Coverage now:
 
@@ -31,8 +31,8 @@ now have per-type payload decoders. The `type` integers in use are
 | `mode` (type=13) | 3-bit OR'd bitmask: bit 0=queues_empty, bit 1=no_longer_triggered, bit 2=retriggered (empty list = wait full `breaktime` unconditionally) | —                                      |
 
 Unmapped values fall through as `type: "unknown"` / `command_raw: <int>` /
-`protocol: "unknown"` — the original dict is always preserved under `raw`, so
-the tool never loses data. When adding a new mapping, edit the tables at the
+`protocol: "unknown"` — the original dict is always preserved under `raw`.
+Unknown bits in a mask are left out of the decoded list and show only in `raw`. When adding a new mapping, edit the tables at the
 top of `shapers.shape_actionset` (`_ACTION_TYPE`, `_WEB_PROTO`,
 `_RUN_ACTION`, `_DOCMD_INDIVIDUAL`, `_decode_command`, etc.).
 
@@ -198,10 +198,7 @@ section in the same PR.
 
 ## Tests as a fixture-gap todo list
 
-The pytest suite under `tests/unit/` runs via an advisory PostToolUse hook
-(on failure it exits 2 so Claude sees the output; silent on pass; the edit itself is kept).
-It fires only on Edit/Write in a session started in this repo: after a shell edit, or from another
-folder, run the tests yourself. When a test is intentionally
+Run the suite yourself: `.venv/bin/pytest tests -q` (see AGENTS.md, "Working on the code"). When a test is intentionally
 left red as a self-describing reminder of work to do, the failure message
 should name exactly what's missing so future-you sees the todo every time
 the suite runs.
