@@ -199,7 +199,9 @@ section in the same PR.
 ## Tests as a fixture-gap todo list
 
 The pytest suite under `tests/unit/` runs via an advisory PostToolUse hook
-(on failure it exits 2 so Claude sees the output; silent on pass; the edit itself is kept). When a test is intentionally
+(on failure it exits 2 so Claude sees the output; silent on pass; the edit itself is kept).
+It fires only on Edit/Write in a session started in this repo: after a shell edit, or from another
+folder, run the tests yourself. When a test is intentionally
 left red as a self-describing reminder of work to do, the failure message
 should name exactly what's missing so future-you sees the todo every time
 the suite runs.

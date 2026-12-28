@@ -153,7 +153,7 @@ bi_get_reg(camera="SecCam_3", key_path="AI\\3")
     → per-class confidence thresholds, smartlabels, smartzones bitmask,
       autotrack settings, etc.
 
-bi_get_reg(camera="SecCam_3", key_path="Motion\\3")
+bi_get_reg(camera="SecCam_3", key_path="Motion\\2", include_masks=true)   ← profile 3 (off-by-one, below)
     → trigger zone polygons (maskbits_*), object size limits, AI trigger flag
 
 bi_get_reg(camera="SecCam_3", key_path="PTZ\\Presets")
@@ -481,8 +481,6 @@ substring match. A `warning` is emitted in the response envelope when
 filters run without a time bound. Clone cameras (e.g. `SecCam_11AI` cloned
 from `SecCam_11`) log under their own short names; query each by its actual
 name rather than expecting prefix-match magic.
-
----
 
 ---
 

@@ -1246,7 +1246,7 @@ _PROFILES_NONE_SENTINEL = 46
 # trig_zones: bits 0-7 = zones A-H. Per UI3 source (ui3.js ~6114), zone H is
 # the "Hotspot" zone in the BI UI — labelled distinctly from regular zones
 # A-G. We keep the letter for stability and call out the Hotspot meaning
-# in the AGENTS.md decoder table.
+# in the AGENTS-reference.md decoder table.
 _ZONE_LABELS = list("ABCDEFGH")
 
 # diobits: bits 0-31 = DIO 1-32 (1-indexed in BI UI).
@@ -1653,7 +1653,7 @@ def shape_actionset(
                 "(no UI control) — masked out of the decoded list but "
                 "preserved in trig_source_raw so bi_audit_actions can "
                 "flag any row where the assumption breaks. See "
-                "bi-mcp/AGENTS.md for the full table."
+                "bi-mcp/AGENTS-reference.md for the full table."
             ),
         },
     }
