@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,7 @@ def _repo(tmp_path, pytest_body="echo OUT; exit 1", mode=0o755):
     hook = root / ".claude" / "hooks" / HOOK.name
     hook.parent.mkdir(parents=True)
     shutil.copy(HOOK, hook)
+    shutil.copy(HOOK.with_suffix(".py"), hook.with_suffix(".py"))
     if pytest_body is not None:
         fake = root / ".venv" / "bin" / "pytest"
         fake.parent.mkdir(parents=True)
@@ -45,20 +47,22 @@ def _hook(root, payload, env=None):
         [shutil.which("bash"), str(hook)], input=payload, capture_output=True, text=True, env=env
     )
     assert r.stdout == ""
+    # A crash prints python's own error first; the last line is the hook's.
     return r.returncode, r.stderr
+
+
+CRASHED = "⚠️  bi-mcp tests NOT RUN: the test hook itself failed (exit {}).\n"
 
 
 def _failed(status, edited):
     return 2, f"❌ bi-mcp tests FAILED (pytest exit {status}) after edit to {edited}\nOUT\n"
 
 
-UNKNOWN = (2, "⚠️  bi-mcp tests NOT RUN: the hook could not tell which file was edited.\n")
-
-
 @pytest.mark.parametrize(
     "edited",
     ["src/bi_mcp/x.py", "tests/unit/test_a.py", "pyproject.toml", "AGENTS.md",
-     "AGENTS-reference.md", ".claude/hooks/run_tests_advisory.sh"],
+     "AGENTS-reference.md", ".claude/hooks/run_tests_advisory.py", ".claude/settings.json",
+     "tests/test_new.py", "conftest.py", "brand/new/file.txt"],
 )  # fmt: skip
 @pytest.mark.parametrize("status", [1, 5])
 def test_hook_reports_a_failing_run(tmp_path, edited, status):
@@ -68,7 +72,7 @@ def test_hook_reports_a_failing_run(tmp_path, edited, status):
 
 def test_hook_runs_the_whole_suite_for_code_and_the_doc_tests_for_docs(tmp_path):
     root = _repo(tmp_path, 'echo "$1"; exit 1')
-    assert _hook(root, _payload(root / "src/bi_mcp/x.py"))[1].endswith(f"\n{root}/tests/unit/\n")
+    assert _hook(root, _payload(root / "src/bi_mcp/x.py"))[1].endswith(f"\n{root}/tests\n")
     doc = _hook(root, _payload(root / "AGENTS.md"))[1]
     assert doc.endswith(f"\n{root}/tests/unit/{Path(__file__).name}\n")
 
@@ -86,7 +90,8 @@ def test_hook_resolves_relative_and_symlinked_paths(tmp_path):
 
 @pytest.mark.parametrize("payload", ["", "not json", "{}", '{"tool_input": {}}'])
 def test_hook_says_when_it_cannot_read_the_payload(tmp_path, payload):
-    assert _hook(_repo(tmp_path), payload) == UNKNOWN
+    rc, err = _hook(_repo(tmp_path), payload)
+    assert (rc, err.splitlines(True)[-1]) == (2, CRASHED.format(1))
 
 
 def test_hook_says_when_python_is_missing(tmp_path):
@@ -94,8 +99,8 @@ def test_hook_says_when_python_is_missing(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "dirname").symlink_to(shutil.which("dirname"))
-    got = _hook(root, _payload(root / "src/bi_mcp/x.py"), env={"PATH": str(bin_dir)})
-    assert got == UNKNOWN
+    rc, err = _hook(root, _payload(root / "src/bi_mcp/x.py"), env={"PATH": str(bin_dir)})
+    assert (rc, err.splitlines(True)[-1]) == (2, CRASHED.format(127))
 
 
 @pytest.mark.parametrize(("body", "mode"), [(None, 0), ("exit 0", 0o644)])
@@ -108,16 +113,29 @@ def test_hook_says_when_pytest_cannot_run(tmp_path, body, mode):
     )
 
 
-def test_hook_reports_a_run_that_hit_the_time_limit(tmp_path):
-    root = _repo(tmp_path)
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    fake = bin_dir / "timeout"
-    fake.write_text('#!/bin/sh\n[ "$1" = 540 ] && echo OUT && exit 124\n')
-    fake.chmod(0o755)
-    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+def test_hook_stops_and_reports_a_run_that_ignores_the_time_limit(tmp_path):
+    root = _repo(tmp_path, "trap '' TERM; sleep 30")
+    env = {**os.environ, "BI_MCP_HOOK_LIMIT_S": "0.5"}
+    start = time.monotonic()
     got = _hook(root, _payload(root / "src/bi_mcp/x.py"), env=env)
-    assert got == _failed(124, "src/bi_mcp/x.py")
+    assert got == (
+        2,
+        "❌ bi-mcp tests STOPPED after 0.5s, unfinished, after edit to src/bi_mcp/x.py.\n",
+    )
+    assert time.monotonic() - start < 10
+
+
+@pytest.mark.parametrize("where", ["repo/.claude/worktrees/w", "elsewhere"])
+def test_hook_says_when_the_edit_is_in_another_checkout(tmp_path, where):
+    root = _repo(tmp_path, "exit 0")
+    other = tmp_path / where
+    shutil.copytree(root / ".claude" / "hooks", other / ".claude" / "hooks")
+    (other / ".git").write_text("gitdir: x\n")
+    path = other / "src/bi_mcp/x.py"
+    assert _hook(root, _payload(path)) == (
+        2,
+        f"⚠️  bi-mcp tests NOT RUN: {path} is in another checkout. Run its tests there.\n",
+    )
 
 
 @pytest.mark.parametrize("edited", ["src/bi_mcp/x.py", "AGENTS.md"])
@@ -126,8 +144,8 @@ def test_hook_is_silent_on_pass(tmp_path, edited):
     assert _hook(root, _payload(root / edited)) == (0, "")
 
 
-@pytest.mark.parametrize("edited", ["README.md", "../elsewhere/src/bi_mcp/x.py"])
-def test_hook_ignores_files_no_test_reads(tmp_path, edited):
+@pytest.mark.parametrize("edited", ["README.md", "scripts/x.py", ".claude/skills/a/SKILL.md", "../another-project/x.py"])
+def test_hook_ignores_files_that_cannot_affect_a_test(tmp_path, edited):
     root = _repo(tmp_path)
     assert _hook(root, _payload(root / edited)) == (0, "")
 
@@ -164,3 +182,8 @@ def test_decoder_note_names_the_file_that_holds_the_table():
         '"\n                "', ""
     )
     assert "| `diobits`" in (ROOT / "AGENTS-reference.md").read_text()
+
+
+def test_decoder_table_matches_the_code():
+    assert shapers._PROFILE_LABELS == [str(n) for n in range(8)]
+    assert "bits 0-7 → profiles 0-7" in (ROOT / "AGENTS-reference.md").read_text()

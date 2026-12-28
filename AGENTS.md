@@ -177,8 +177,9 @@ quoting values from a stale file.
 
 ### Action-set decoder coverage
 
-`bi_get_actionset` decodes action `type` 0-13; anything unmapped comes back as
-`unknown` with the original under `raw`. Tables: [AGENTS-reference.md](AGENTS-reference.md).
+`bi_get_actionset` decodes action `type` 0-13. What it cannot decode shows as
+`unknown` (`type`, `protocol`) or as a `*_raw` field (`command_raw`), with the original under
+`raw`. Tables: [AGENTS-reference.md](AGENTS-reference.md).
 
 ### Motion key off-by-one quirk
 

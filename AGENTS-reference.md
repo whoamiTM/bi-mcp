@@ -23,7 +23,7 @@ now have per-type payload decoders. The `type` integers in use are
 | `web_proto1`     | 0=http, 1=https, 2=mqtt (full; no TCP option exists)                            | —                                      |
 | `run_action`     | 0=run_program, 1=write_file_append, 2=write_file_replace, 3=delete_file         | —                                      |
 | `trig_allzones`  | 0=exact, 1=all, 2=any                                                           | —                                      |
-| `profiles`       | bits 0-6 → profiles 0-6 (profile 0 = "Inactive"); legacy sentinel 46 = no profiles | —                                  |
+| `profiles`       | bits 0-7 → profiles 0-7 (profile 0 = "Inactive"); legacy sentinel 46 = no profiles | —                                  |
 | `trig_zones`     | bits 0-7 → zones A-H (H = Hotspot)                                              | —                                      |
 | `diobits`        | bits 0-31 → DIO 1-32, decoded into `filters.dio_trigger_gate` on **every** row as a per-row trigger gate (independent from `type=7`'s `dio_number` output channel) | —                  |
 | `trig_source`    | bits 1,2,3,4,5,6,14 (motion, onvif, audio, external, dio, group, ai) decoded into a list; `trig_source_raw` preserved | bit 7 (=128) observed in our exports but unnamed by jaydeel |
