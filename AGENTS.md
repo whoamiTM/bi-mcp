@@ -425,7 +425,11 @@ account `bi_export_clip` routes through (it goes admin-side, so that's
 
 ## Error taxonomy
 
-Every error carries a hint; the full table is in [AGENTS-reference.md](AGENTS-reference.md).
+Errors come back as JSON with a `kind` and a `hint`. **Don't retry them:** `BiClient.call`
+already re-logs in and retries once when that is safe, and what reaches you needs a
+different input or a config fix. A write may have run even though it returned an error:
+read the state back before sending it again. Table of kinds and the full retry rules:
+[AGENTS-reference.md](AGENTS-reference.md).
 
 ---
 
