@@ -26,7 +26,8 @@ here. Read this first when entering a fresh session.
 | "What cameras are online?" / spotter overview                            | `bi_list_cameras`                                        |
 | "What recent alerts on camera X?"                                        | `bi_list_alerts(camera="...")`                           |
 | "What recorded between A and B?"                                         | `bi_list_clips(camera="...", startdate=…, enddate=…)`    |
-| "Why did this specific alert fire?"                                      | `bi_list_alerts` → `bi_explain_alert_chain` (admin); clip facts only: `bi_get_clip_info` |
+| "Why did this specific alert fire?"                                      | `bi_list_alerts` → `bi_get_clip_info`                    |
+| "Why did / didn't the email, push or webhook go out for this alert?"     | `bi_list_alerts` → `bi_explain_alert_chain` (needs admin + the camera's `.reg` export; refuses old alerts unless `max_alert_age_h` is raised) |
 | "Show me trigger zones / AI threshold for camera X"                      | `bi_get_reg(camera="...")` — NOT `bi_get_camera_config`  |
 | "Show me current motion sensitivity / contrast / breaktime"              | `bi_get_camera_motion_config(short="...")` — live, no stale .reg |
 | "What's MQTT/archive/global-schedule state?"                             | `bi_get_sysconfig` (admin required)                      |
