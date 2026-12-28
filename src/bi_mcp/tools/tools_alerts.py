@@ -124,7 +124,8 @@ def register() -> None:
         _tool_get_clip_info,
         description=(
             "Forensic detail for one clip/alert: resolution, duration, AI/profile/"
-            "schedule/zones active at trigger time. Pass clip 'path' from bi_list_alerts."
+            "schedule/zones active at trigger time. For an alert, pass its 'path' from "
+            "bi_list_alerts, not its 'clip' (the shared parent recording: no memo or zones)."
         ),
         schema={
             "type": "object",
@@ -132,7 +133,7 @@ def register() -> None:
                 **COMMON_SCHEMA,
                 "path": {
                     "type": "string",
-                    "description": "Clip path/identifier from bi_list_alerts.",
+                    "description": "An alert's 'path' from bi_list_alerts, or a clip's 'path' from bi_list_clips.",
                 },
             },
             "required": ["path"],

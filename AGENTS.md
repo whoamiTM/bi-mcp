@@ -26,8 +26,8 @@ here. Read this first when entering a fresh session.
 | "What cameras are online?" / spotter overview                            | `bi_list_cameras`                                        |
 | "What recent alerts on camera X?"                                        | `bi_list_alerts(camera="...")`                           |
 | "What recorded between A and B?"                                         | `bi_list_clips(camera="...", startdate=…, enddate=…)`    |
-| "Why did this specific alert fire?"                                      | `bi_list_alerts` → `bi_get_clip_info`                    |
-| "Why did / didn't the email, push or webhook go out for this alert?"     | `bi_list_alerts` → `bi_explain_alert_chain` (needs admin + the camera's `.reg` export; refuses old alerts unless `max_alert_age_h` is raised) |
+| "Why did this specific alert fire?"                                      | `bi_list_alerts` → `bi_get_clip_info(path=<alert's path>)` — not its `clip` |
+| "Why did / didn't the email, push or webhook go out for this alert?"     | `bi_list_alerts` → `bi_explain_alert_chain` (needs admin + the camera's `.reg` export; refuses old alerts unless `max_alert_age_h` is raised). On-trigger actions only; for On Reset: `bi_get_actionset(hook="on_reset")` + `bi_list_log` |
 | "Show me trigger zones / AI threshold for camera X"                      | `bi_get_reg(camera="...")` — NOT `bi_get_camera_config`  |
 | "Show me current motion sensitivity / contrast / breaktime"              | `bi_get_camera_motion_config(short="...")` — live, no stale .reg |
 | "What's MQTT/archive/global-schedule state?"                             | `bi_get_sysconfig` (admin required)                      |
@@ -94,8 +94,9 @@ doesn't raise).
 ```
 bi_list_alerts(camera="SecCam_3", limit=20)
     → returns alerts[] with `path` (alert id) and `clip` (clip id)
-bi_get_clip_info(path=<alerts[i].clip>)
-    → resolution, duration, AI/profile/schedule/zones active at trigger time
+bi_get_clip_info(path=<alerts[i].path>)
+    → that alert's memo, zones and trigger time, plus profile/schedule/preset
+      (`clip` is the parent recording, shared by many alerts: no memo, zones 0)
 ```
 
 There is no per-frame bounding-box tool. `tracks` is listed among BI's JSON

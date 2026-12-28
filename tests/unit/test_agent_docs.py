@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from bi_mcp import shapers
-from bi_mcp.tools import tools_explain_alert, tools_mutations, tools_reg
+from bi_mcp.tools import tools_alerts, tools_explain_alert, tools_mutations, tools_reg
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -91,8 +91,18 @@ def test_agents_md_routes_trigger_and_action_questions_separately():
     """bi_explain_alert_chain explains what ran after the trigger, not the trigger."""
     rows = (ROOT / "AGENTS.md").read_text(encoding="utf-8").splitlines()
     why_fired = next(r for r in rows if r.startswith('| "Why did this specific alert fire?"'))
-    assert "`bi_get_clip_info`" in why_fired
+    assert "`bi_get_clip_info(path=<alert's path>)`" in why_fired
     assert "bi_explain_alert_chain" not in why_fired
     why_sent = next(r for r in rows if r.startswith('| "Why did / didn\'t the email'))
     assert "`bi_explain_alert_chain`" in why_sent
     assert "admin" in why_sent and "`.reg`" in why_sent
+    assert 'hook="on_reset"' in why_sent
+
+
+def test_clip_info_guidance_uses_the_alert_path_not_the_parent_clip(monkeypatch):
+    """The parent clip's record has no memo and zones=0, so it cannot explain an alert."""
+    text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    assert "bi_get_clip_info(path=<alerts[i].path>)" in text
+    assert "alerts[i].clip" not in text
+    text = _registered(tools_alerts, "bi_get_clip_info", monkeypatch)["description"]
+    assert "pass its 'path' from bi_list_alerts, not its 'clip'" in text
