@@ -402,7 +402,10 @@ def _evaluate_wait_row(
         )
     elif all_met:
         released = True
-        reason = "all wait conditions met; downstream rows ran"
+        reason = (
+            "all wait conditions met. This does not show that this row or the later ones "
+            "ran: compare `filters`, `rows_may_not_run` and `observed_actions`"
+        )
     else:
         released = False
         unmet = [k for k, v in derivations.items() if not v.get("met")]

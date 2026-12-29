@@ -423,14 +423,12 @@ unexpected change comes back as `verified: false`, with `previous_memo` /
 
 The BI `export` cmd is gated on the per-user **`clipcreate`** capability
 (manual § *login* reply table: "may take snapshots, start manual recording,
-export/convert clips"), **not on the admin flag**. A user can have
-`admin=true` and still get BI's `Access denied` here. Check
-`bi_get_session()["clipcreate"]` before calling; if false, point the user
-at BI → Settings → Users → \<the user\> → enable **"Create clips"**
-(manual § 6605: the Create clips privilege gates "snapshots, manual video
-recordings, or to crop and export video"). This applies to whichever
-account `bi_export_clip` routes through (it goes admin-side, so that's
-`BI_ADMIN_USER` if explicit-admin is configured, otherwise `BI_USER`).
+export/convert clips"), **not on the admin flag**. Call `bi_export_clip` without
+checking first: it uses whichever configured account has the permission, and if none
+does it refuses before sending anything and names them. `bi_get_session` shows only
+`BI_USER`, so `clipcreate: false` there does not mean the export will fail. On that
+refusal, point the user at BI → Settings → Users → \<a user it named\> → enable
+**"Create clips"** (manual § 6605).
 
 ---
 

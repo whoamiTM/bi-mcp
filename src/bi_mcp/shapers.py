@@ -846,6 +846,36 @@ def _copied_camera(profile_1: Any, camera_short: str) -> str | None:
     return peer if peer and peer.casefold() != camera_short.casefold() else None
 
 
+def synced_with(
+    parsed: dict[str, Any], camera_short: str = "", whole: dict[str, Any] | None = None
+) -> dict[str, str]:
+    """The keys of ``parsed`` whose values may not be the ones in use, and where to
+    look instead. The only place that decides this for a .reg read.
+
+    A key under a numbered profile (`AI\\3\\staticobjects\\0`) follows that profile.
+    Any other key of a page (`Alerts\\OnTrigger\\0`) serves all its profiles, so it is
+    in doubt when profile 1 copies a camera: the manual does not say if it is copied.
+    """
+    pages = parsed if whole is None else whole
+    out: dict[str, str] = {}
+    for key, val in parsed.items():
+        page, *rest = key.split("\\")
+        if page not in _PROFILE_SYNC_PAGES or not isinstance(val, dict):
+            continue
+        first = _profile_1_page(key)
+        peer = _copied_camera(pages.get(first), camera_short)
+        numbered = bool(rest) and rest[0].isdigit()
+        section = f"{page}\\{rest[0]}" if numbered else page
+        if section == first or _is_profile_sync_passthrough(section, pages.get(section)):
+            if peer:
+                out[key] = f"{peer} (its settings for the same profile)"
+            elif section != first:
+                out[key] = "profile_1"
+        elif peer and not numbered:
+            out[key] = f"{peer} (may be used instead of these: check both cameras)"
+    return out
+
+
 def _annotate_profile_sync_passthroughs(
     parsed: dict[str, Any],
     camera_short: str = "",
@@ -868,19 +898,8 @@ def _annotate_profile_sync_passthroughs(
     default: it copies no camera. Profiles absent from the hive also
     copy profile 1, but we can't annotate what isn't there.
     """
-    pages = parsed if whole is None else whole
-    out: dict[str, Any] = {}
-    for key, val in parsed.items():
-        label = None
-        is_first = key.split("\\")[0] in _PROFILE_SYNC_PAGES and key == _profile_1_page(key)
-        if is_first or _is_profile_sync_passthrough(key, val):
-            peer = _copied_camera(pages.get(_profile_1_page(key)), camera_short)
-            if peer:
-                label = f"{peer} (its settings for the same profile)"
-            elif not is_first:
-                label = "profile_1"
-        out[key] = {**val, "_synced_with": label} if label else val
-    return out
+    labels = synced_with(parsed, camera_short, whole)
+    return {k: {**v, "_synced_with": labels[k]} if k in labels else v for k, v in parsed.items()}
 
 
 def _annotate_retriggers_label(parsed: dict[str, Any]) -> dict[str, Any]:

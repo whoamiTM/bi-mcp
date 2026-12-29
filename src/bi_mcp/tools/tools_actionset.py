@@ -48,6 +48,7 @@ def _tool_get_actionset(client: BiClients, args: dict) -> Any:
         return {
             "camera": short,
             "mtime_age_days": age_days,
+            "synced_with": shapers.synced_with(parsed, short),
             "data": parsed,
         }
     return shapers.shape_actionset(

@@ -709,7 +709,8 @@ class BiClient:
             reason = (
                 data2.get("reason", "rejected") if isinstance(data2, dict) else (data2 or "rejected")
             )
-            raise BiAuthFailed(f"Blue Iris rejected login: {reason}")
+            said = str(reason).replace(sess, "(hidden)")
+            raise BiAuthFailed(f"Blue Iris rejected login: {said}")
 
         # login_data first: ensure_login() reads it unlocked once session is set.
         self.login_data = _as_dict(step2.get("data"))

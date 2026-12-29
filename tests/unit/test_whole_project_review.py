@@ -725,3 +725,29 @@ def test_failure_reason_has_no_session_token(data):
 
     said = _fail_reason({"data": data}, "TOK")
     assert "TOK" not in said and "NEW" not in said and said
+
+
+def test_a_met_wait_does_not_claim_the_later_rows_ran():
+    """It said "downstream rows ran" even in a switched-off set or for a wait row
+    of another profile."""
+    row = shapers._shape_action_entry(0, {"type": 13, "enabled": 1, "mode": 2, "profiles": 4})
+    got = tools_explain_alert._evaluate_wait_row(row, True, False)
+    assert got["reason"] == (
+        "all wait conditions met. This does not show that this row or the later ones "
+        "ran: compare `filters`, `rows_may_not_run` and `observed_actions`"
+    )
+
+
+def test_login_refusal_has_no_session_token(monkeypatch):
+    from bi_mcp.client import BiClient
+    from bi_mcp.errors import BiAuthFailed
+
+    replies = iter([
+        {"result": "fail", "session": "TOK"},
+        {"result": "fail", "data": {"reason": "bad session TOK"}},
+    ])  # fmt: skip
+    c = BiClient(host="h", port=1, user="u", password="p")
+    monkeypatch.setattr(c, "_post", lambda body: next(replies))
+    with pytest.raises(BiAuthFailed) as e:
+        c.ensure_login()
+    assert str(e.value) == "Blue Iris rejected login: bad session (hidden)"

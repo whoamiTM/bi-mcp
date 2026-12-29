@@ -27,7 +27,7 @@ import pytest
 
 from bi_mcp import reg
 from bi_mcp.reg import parse_reg
-from bi_mcp.tools import tools_reg
+from bi_mcp.tools import tools_actionset, tools_reg
 from tests.conftest import available_reg_shorts, reg_dir, requires_fixture, requires_reg_hives
 
 from bi_mcp.shapers import (
@@ -408,3 +408,30 @@ def test_non_profile_pages_not_annotated() -> None:
         assert "_synced_with" not in entry, (
             f"{key} is not on a per-profile page — must not be marked passthrough"
         )
+
+
+@pytest.mark.parametrize("raw", [False, True])
+@pytest.mark.parametrize(
+    ("asked", "section", "peer"),
+    [
+        ("Alerts\\OnTrigger", "Alerts\\1", "b"),
+        ("Alerts\\OnTrigger\\0", "Alerts\\1", "b"),
+        ("Alerts\\OnReset\\0", "Alerts\\1", "b"),
+        ("Watchdog", "Watchdog\\1", "b"),
+        ("AI\\1\\staticobjects\\0", "AI\\1", "b"),
+        ("Motion\\1\\x", "Motion\\1", ""),
+    ],
+)
+def test_no_key_of_a_copied_page_is_shown_unmarked(monkeypatch, asked, section, peer, raw) -> None:
+    """Only the numbered pages were marked, not the action rows and other keys."""
+    part = {asked: {"enabled": 1}}
+    for sync in (1, 0):
+        whole = {**part, section: {"sync": sync, "camsync": peer}}
+        monkeypatch.setattr(tools_reg.reg_mod, "parse_reg_with_whole", lambda *a, w=whole, **k: (part, w, 0.0))
+        out = tools_reg._tool_get_reg(None, {"camera": "a", "key_path": asked, "raw": raw})
+        label = out["synced_with"].get(asked) if raw else out["data"][asked].get("_synced_with")
+        assert (label or "").split(" ")[0] == ((peer or "profile_1") if sync else "")
+        if raw and asked.startswith("Alerts"):
+            monkeypatch.setattr(tools_actionset.reg_mod, "parse_reg", lambda *a, w=whole, **k: (w, 0.0))
+            rows = tools_actionset._tool_get_actionset(None, {"camera": "a", "raw": True})
+            assert (asked in rows["synced_with"]) == bool(sync)
