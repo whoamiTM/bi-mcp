@@ -497,7 +497,7 @@ def test_audit_of_an_empty_list_is_an_error():
 # --- bi_explain_alert_chain ---------------------------------------------------
 
 
-def _explain(monkeypatch, *, header, log, page=None, **args):
+def _explain(monkeypatch, *, header, log, page=None, row=None, **args):
     ts = int(time.time()) - 1800
     client = MagicMock()
     client.call.return_value = {
@@ -506,7 +506,7 @@ def _explain(monkeypatch, *, header, log, page=None, **args):
     client.admin_call.return_value = (
         [{**e, "date": ts + e["date"]} for e in log] if isinstance(log, list) else log
     )
-    parsed = {"Alerts\\OnTrigger\\0": {"type": 5, "enabled": 1}}
+    parsed = {"Alerts\\OnTrigger\\0": row or {"type": 5, "enabled": 1}}
     if header is not None:
         parsed["Alerts\\OnTrigger"] = header
     if page is not None:
@@ -680,13 +680,29 @@ def test_explain_says_the_alert_has_no_trigger_source(monkeypatch):
     assert says in out["guidance"] and says in out["rows"][0]["verdict_note"]
 
 
-@pytest.mark.parametrize("setting", [{"reqtrigger": 1}, {"crossing": "A>B"}, {}])
-def test_wait_that_can_still_cancel_the_rest_is_undetermined(setting):
-    """'Cancel if no longer triggered' and zone crossing decide after the wait
-    whether the rest runs; it was reported as run."""
-    row = shapers._shape_action_entry(0, {"type": 13, "enabled": 1, "mode": 2, **setting})
-    got = tools_explain_alert._evaluate_wait_row(row, True, False)
-    assert got["released"] is (None if setting else True)
+@pytest.mark.parametrize(
+    ("mode", "ms", "log"),
+    [
+        (1, 60000, []),
+        (4, 2000, [{"date": 100, "obj": "a", "level": 3, "msg": "Retriggered: Motion_A"}]),
+        (2, 2000, [{"date": 100, "obj": "a", "level": 3, "msg": "Triggered: Motion_A"}]),
+    ],
+)
+def test_wait_row_shows_its_settings_and_no_outcome(monkeypatch, mode, ms, log):
+    """An empty log gave "queues_empty met", and a retrigger 100 s after the alert
+    "released" a 2 s wait. Nothing Blue Iris records shows what a wait did."""
+    wait = {"type": 13, "enabled": 1, "mode": mode, "breaktime": ms, "crossing": "A-B", "reqtrigger": 1, "cancelq": 1}
+    row = _explain(monkeypatch, header={"enabled": 1}, log=log, row=wait)["rows"][0]
+    assert row["verdict"] is None
+    assert "whether the rows after it ran is unknown" in row["verdict_note"]
+    assert row["wait"] == {
+        "wait_conditions": [{1: "queues_empty", 2: "no_longer_triggered", 4: "retriggered"}[mode]],
+        "mode_raw": mode,
+        "max_wait_ms": ms,
+        "cancel_previous_actions": True,
+        "cancel_rest_if_no_longer_triggered": True,
+        "continue_only_if_zone_crossing": "A-B",
+    }
 
 
 _COPIES_B = "its Alerts page copies b's: b's action set may be used instead, so check both"
@@ -725,17 +741,6 @@ def test_failure_reason_has_no_session_token(data):
 
     said = _fail_reason({"data": data}, "TOK")
     assert "TOK" not in said and "NEW" not in said and said
-
-
-def test_a_met_wait_does_not_claim_the_later_rows_ran():
-    """It said "downstream rows ran" even in a switched-off set or for a wait row
-    of another profile."""
-    row = shapers._shape_action_entry(0, {"type": 13, "enabled": 1, "mode": 2, "profiles": 4})
-    got = tools_explain_alert._evaluate_wait_row(row, True, False)
-    assert got["reason"] == (
-        "all wait conditions met. This does not show that this row or the later ones "
-        "ran: compare `filters`, `rows_may_not_run` and `observed_actions`"
-    )
 
 
 def test_login_refusal_has_no_session_token(monkeypatch):
@@ -815,3 +820,31 @@ def test_failed_retry_hides_the_new_session(monkeypatch):
     with pytest.raises(BiAuthFailed) as e:
         c.call("status")
     assert str(e.value) == "Blue Iris cmd=status failed after re-login: unauthorized (hidden)"
+
+
+@pytest.mark.parametrize("session", [123, "123"])
+def test_rejected_login_with_a_numeric_session_still_starts_the_cooldown(monkeypatch, session):
+    """Hiding the token crashed on a number, so the next call sent the login again."""
+    from bi_mcp.client import BiClient
+    from bi_mcp.errors import BiAuthFailed
+
+    sent = []
+
+    def post(body):
+        sent.append(body)
+        if "response" not in body:
+            return {"result": "fail", "session": session}
+        return {"result": "fail", "data": {"reason": "rejected 123"}}
+
+    c = BiClient(host="h", port=1, user="u", password="p")
+    monkeypatch.setattr(c, "_post", post)
+    for _ in range(2):
+        with pytest.raises(BiAuthFailed, match=r"rejected \(hidden\)"):
+            c.ensure_login()
+    assert sum("response" in b for b in sent) == 1
+
+
+def test_failure_reason_hides_a_numeric_session():
+    from bi_mcp.client import _fail_reason
+
+    assert _fail_reason({"data": {"reason": "bad 123"}}, 123) == "bad (hidden)"

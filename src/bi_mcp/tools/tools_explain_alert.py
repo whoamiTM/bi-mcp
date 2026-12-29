@@ -12,7 +12,8 @@ action set (via ``shape_actionset``) and emits per-row evidence:
   is error-prone:
   * Compound predicates (``P1+person``, ``car+licenseplate``)
   * Confidence thresholds (``person:80``)
-  * Wait-row downstream gating (``type=13`` with ``mode`` bitmask)
+- Wait rows (``type=13``): their settings only, never whether the wait
+  started or how it ended. Neither the log nor the alert records that.
 - Cross-reference against the BI log over a ±2-minute window around
   the alert timestamp: every ``MQTT: Publish``, ``Email``, ``SMS``,
   ``FTP``, ``CopyFile``, and ``AI: Alert canceled`` line attributed to
@@ -275,149 +276,28 @@ _NO_TRIGGER_SOURCE = (
 )
 
 
-def _evaluate_wait_row(
-    row: dict[str, Any],
-    alert_ended: bool | None,
-    retrigger_in_window: bool | None,
-) -> dict[str, Any]:
-    """For type=13 wait rows, judge whether the wait condition was met
-    during this alert.
+_WAIT_NOTE = (
+    "Settings only. Neither the log nor the alert records whether this wait started, "
+    "when or how it ended, or whether it canceled anything, so whether the rows after "
+    "it ran is unknown from here. `log_cross_reference` lists what was logged and when, "
+    "not which row did it."
+)
 
-    Wait-row conditions come from the shaped row's ``continue_when``
-    field — a list emitted by ``shape_actionset`` containing some
-    subset of ``("queues_empty", "no_longer_triggered", "retriggered")``.
-    Empty list means the row waits the full breaktime unconditionally.
 
-    Fallback: if ``continue_when`` is missing (older shaper, or a row
-    where decoding failed), read ``row["raw"]["mode"]`` directly and
-    decode the bitmask here. Schema reference: bit 1 = queues_empty,
-    bit 2 = no_longer_triggered, bit 4 = retriggered.
+def _wait_settings(row: dict[str, Any]) -> dict[str, Any]:
+    """What a type=13 row is set to do. It is not given the log or the alert:
+    neither can show what the wait did.
+
+    ``wait_conditions`` [] means a plain timed wait; None means ``mode`` could
+    not be decoded, see ``mode_raw``.
     """
-    conditions: list[str] | None = row.get("continue_when")
-    raw_mode = (row.get("raw") or {}).get("mode")
-
-    if conditions is None:
-        # Shaper didn't emit continue_when (older shaper, or non-int
-        # raw mode). Decode here so wait-row evaluation still works.
-        if not isinstance(raw_mode, int):
-            return {
-                "released": None,
-                "reason": (
-                    "wait row missing both shaped 'continue_when' and "
-                    "raw 'mode' fields; cannot evaluate"
-                ),
-            }
-        conditions = []
-        if raw_mode & 1:
-            conditions.append("queues_empty")
-        if raw_mode & 2:
-            conditions.append("no_longer_triggered")
-        if raw_mode & 4:
-            conditions.append("retriggered")
-
-    # Evaluate each condition we can derive.
-    derivations: dict[str, Any] = {}
-    if "queues_empty" in conditions:
-        # Post-hoc, parallel queues are essentially always drained by
-        # the time we analyse. Treat as met.
-        derivations["queues_empty"] = {"met": True, "basis": "post-hoc analysis"}
-    if "no_longer_triggered" in conditions:
-        if alert_ended is True:
-            derivations["no_longer_triggered"] = {
-                "met": True,
-                "basis": (
-                    "a subsequent Triggered (non-Retriggered) entry for "
-                    "this camera appears after the alert timestamp; the "
-                    "prior alert is necessarily over"
-                ),
-            }
-        else:
-            # alert_ended is None — no camera-scoped evidence either way.
-            # Don't claim met=False; the alert may have ended without a
-            # follow-up trigger in our log window. Honest answer is
-            # undetermined.
-            derivations["no_longer_triggered"] = {
-                "met": None,
-                "basis": (
-                    "no camera-scoped end-of-alert evidence in log "
-                    "window; alert may still be active OR may have "
-                    "ended without a follow-up trigger"
-                ),
-            }
-    if "retriggered" in conditions:
-        # If we saw a retrigger in the window we can claim met=True.
-        # If we didn't, we genuinely can't tell — a retrigger outside
-        # the ±2min window would still satisfy BI's wait condition.
-        # Honest answer is "undetermined" rather than a false "no".
-        if retrigger_in_window:
-            derivations["retriggered"] = {
-                "met": True,
-                "basis": "log shows retrigger entry within window",
-            }
-        else:
-            derivations["retriggered"] = {
-                "met": None,
-                "basis": (
-                    "no retrigger that is surely this alert's in the log window; "
-                    "one may have happened outside ±2min — re-query the log with a "
-                    "wider window if certainty matters"
-                ),
-            }
-
-    # mode=0 means "no condition bits set" — per the schema reference,
-    # the row waits the full breaktime unconditionally. We have no way
-    # to derive a breaktime-elapsed signal from the ±2min log window, so
-    # the honest answer is undetermined, NOT released. (Without this
-    # guard, all([]) below would return True and falsely report
-    # released.)
-    if not conditions:
-        return {
-            "mode_raw": raw_mode,
-            "wait_conditions": [],
-            "max_wait_ms": row.get("max_wait_ms"),
-            "derivations": {},
-            "released": None,
-            "reason": (
-                "mode=0 — wait runs full breaktime unconditionally; "
-                "breaktime is not derivable from the log window, so "
-                "downstream rows' status is undetermined"
-            ),
-        }
-
-    # The wait releases when ALL of its conditions are met.
-    all_met = all(d.get("met") for d in derivations.values())
-    any_undetermined = any(d.get("met") is None for d in derivations.values())
-
-    if any_undetermined:
-        released: bool | None = None
-        reason = "one or more conditions undetermined; downstream rows' status unknown"
-    elif row.get("cancel_if_no_longer_triggered") or row.get("zone_crossing"):
-        # Both decide after the wait whether the rest runs, on what was true at
-        # that moment, which the log doesn't show.
-        released = None
-        reason = (
-            "the wait ended, but it can still cancel the rest (if the camera is "
-            "no longer triggered, or a zone crossing did not happen); downstream "
-            "rows' status unknown"
-        )
-    elif all_met:
-        released = True
-        reason = (
-            "all wait conditions met. This does not show that this row or the later ones "
-            "ran: compare `filters`, `rows_may_not_run` and `observed_actions`"
-        )
-    else:
-        released = False
-        unmet = [k for k, v in derivations.items() if not v.get("met")]
-        reason = f"wait blocked by unmet condition(s): {', '.join(unmet)}"
-
     return {
-        "mode_raw": raw_mode,
-        "wait_conditions": conditions,
+        "wait_conditions": row.get("continue_when"),
+        "mode_raw": (row.get("raw") or {}).get("mode"),
         "max_wait_ms": row.get("max_wait_ms"),
-        "derivations": derivations,
-        "released": released,
-        "reason": reason,
+        "cancel_previous_actions": bool(row.get("cancel_previous_actions")),
+        "cancel_rest_if_no_longer_triggered": bool(row.get("cancel_if_no_longer_triggered")),
+        "continue_only_if_zone_crossing": row.get("zone_crossing"),
     }
 
 
@@ -454,8 +334,6 @@ def _extract_zone_events(log_entries: list[dict[str, Any]], camera: str) -> list
 def _build_row_explanation(
     row: dict[str, Any],
     alert_facts: dict[str, Any],
-    alert_ended: bool | None,
-    retrigger_in_window: bool | None,
 ) -> dict[str, Any]:
     """Produce one explanation entry for one action row."""
     kind = row.get("type", "unknown")
@@ -484,12 +362,10 @@ def _build_row_explanation(
         out["reason"] = "row is disabled (enabled=false)"
         return out
 
-    # Wait-row handling — emits WAIT_GATE verdict; the caller uses its
-    # released field when judging downstream rows.
     if kind == "wait":
-        wait_info = _evaluate_wait_row(row, alert_ended, retrigger_in_window)
-        out["verdict"] = "WAIT_GATE"
-        out["wait"] = wait_info
+        out["verdict"] = None
+        out["verdict_note"] = _WAIT_NOTE
+        out["wait"] = _wait_settings(row)
         return out
 
     # Complex-predicate verdicts (compound + threshold) for object/skip
@@ -524,8 +400,7 @@ def _build_row_explanation(
         "Simple-filter verdict left to caller. Compare alert facts in "
         "the envelope (memo, profile_at_trigger, zones_raw) "
         "against this row's `filters` block. " + _NO_TRIGGER_SOURCE + "Comparator verdicts for "
-        "complex cases are under `complex_predicate_evaluations` and "
-        "(for wait rows) `wait`."
+        "complex cases are under `complex_predicate_evaluations`."
     )
     return out
 
@@ -617,9 +492,7 @@ def _alert_appears_ended(
     Earlier versions returned True any time *any* log line appeared
     after the alert ts. On a busy install (multiple cameras logging
     constantly) that's almost always true regardless of whether the
-    target alert had ended, biasing wait-row "untriggered" evaluation
-    toward false positives. Caller treats None as undetermined and
-    surfaces that uncertainty in the wait-row verdict.
+    target alert had ended.
     """
     for e in log_entries:
         d = e.get("_epoch")
@@ -875,9 +748,7 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
     on_trigger_block = shaped_actions.get("on_trigger") or {}
     for row in on_trigger_block.get("actions", []):
         rows_out.append(
-            _build_row_explanation(
-                row, alert_facts, alert_ended, retrigger_in_window
-            )
+            _build_row_explanation(row, alert_facts)
         )
 
     return {
@@ -905,9 +776,11 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
             "profiles, zones, trigger sources). Compare them against `alert` "
             "to decide FIRED vs SUPPRESSED for the simple cases. "
             + _NO_TRIGGER_SOURCE + "Where this "
-            "tool emits a verdict (UNKNOWN, SUPPRESSED-on-disabled, "
-            "WAIT_GATE) or complex_predicate_evaluations, those cover "
-            "cases where caller reasoning is error-prone. Cross-check against "
+            "tool emits a verdict (UNKNOWN, SUPPRESSED-on-disabled) "
+            "or complex_predicate_evaluations, those cover "
+            "cases where caller reasoning is error-prone. A wait row lists its "
+            "settings under `wait`; whether it let the rows after it run is not "
+            "known. Cross-check against "
             "`log_cross_reference.observed_actions` to confirm what BI "
             "actually did. `actionset_meta.rows_may_not_run`, when present, says "
             "why the rows may not be in use. Blue Iris sums "
@@ -932,7 +805,8 @@ def register() -> None:
             "at trigger, zones), each action row with its decoded filters, "
             "comparator verdicts for the cases that need them (compound "
             "predicates like 'car+licenseplate', confidence thresholds "
-            "like 'person:80', wait-row gating), "
+            "like 'person:80'), the settings of wait rows (not whether they "
+            "let later rows run), "
             "and a ±2-minute log cross-reference of what BI actually did "
             "(MQTT publishes, email/SMS/FTP results, AI cancellations). "
             "Simple filter matches (object-in-list, profile, source bit) "
