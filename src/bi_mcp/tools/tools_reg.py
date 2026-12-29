@@ -13,7 +13,7 @@ from typing import Any
 from .. import reg as reg_mod
 from .. import shapers
 from ..client import BiClients
-from ..errors import BiBadRequest
+from ..errors import BiBadRequest, BiNotFound
 from ..utils.logging import log_tool_usage
 from ..utils.time import refuse_empty
 from .registry import register_tool
@@ -37,11 +37,19 @@ def _tool_get_reg(client: BiClients, args: dict) -> Any:
             "mtime_age_days": age_days,
             "data": parsed,
         }
+    # Whether a profile copies profile 1 or another camera is up to profile 1.
+    profile_1: dict[str, Any] = {}
+    for page in shapers.unread_profile_1_pages(parsed):
+        try:
+            profile_1.update(reg_mod.parse_reg(short, key_path=page)[0])
+        except BiNotFound:
+            pass  # not in the export: Blue Iris's default, no camera copied
     return shapers.shape_reg(
         parsed,
         camera_short=short,
         mtime_age_days=age_days,
         include_masks=include_masks,
+        profile_1=profile_1,
     )
 
 
@@ -58,7 +66,8 @@ def register() -> None:
             "(PTZ\\Presets\\<n>\\noalerts), ONVIF event handlers (camevents\\<n>), "
             "and alert action definitions (Alerts\\OnTrigger). Optional 'key_path' "
             "limits the response to that subtree (e.g. 'AI\\\\3' for profile 3 "
-            "AI config). Returns staleness warning if the .reg file is >7 days old. "
+            "AI config). A '_synced_with' on a section means its own values are not in use: "
+            "read the profile or camera it names. Returns staleness warning if the .reg file is >7 days old. "
             "Passwords, service keys, web headers, program arguments and all of an http(s) web action but "
             "its host show as '(hidden #tag)', also with raw=true: see them in Blue Iris."
         ),

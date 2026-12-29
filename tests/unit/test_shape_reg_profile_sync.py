@@ -21,7 +21,9 @@ from __future__ import annotations
 
 import pytest
 
+from bi_mcp.errors import BiError, BiNotFound
 from bi_mcp.reg import parse_reg
+from bi_mcp.tools import tools_reg
 from tests.conftest import available_reg_shorts, requires_fixture, requires_reg_hives
 
 from bi_mcp.shapers import (
@@ -229,10 +231,87 @@ def test_every_copied_profile_in_the_exports_is_marked() -> None:
                 continue
             other_profile = int(tail) >= (1 if page == "Motion" else 2)
             copied = other_profile and entry.get("sync") == 1
-            assert (entry.get("_synced_with") == "profile_1") is copied, (short, key)
+            assert not copied or entry.get("_synced_with"), (short, key)
+            assert entry.get("sync") == 1 or "_synced_with" not in entry, (short, key)
             leftover += copied and bool(entry.get("camsync"))
     if not leftover:
         pytest.skip("No export has a copied profile with a leftover camsync")
+
+
+_PEER = "SecCam_2 (its settings for the same profile)"
+
+
+@pytest.mark.parametrize(("first", "third"), [("Alerts\\1", "Alerts\\3"), ("Motion", "Motion\\2")])
+def test_profile_1_copying_a_camera_names_the_camera(first, third) -> None:
+    """Then Blue Iris uses the other camera's same profile, not this camera's
+    profile 1 (manual § Configuration Synchronization, Camera synchronization)."""
+    copied = {"sync": 1, "camsync": "SecCam_9"}
+    parsed = {
+        first: {"sync": 1, "camsync": "SecCam_2"},
+        third: copied,
+        "AI\\1": {"sync": 0, "camsync": "SecCam_2"},
+        "AI\\3": copied,
+    }
+    data = shape_reg(parsed, camera_short="SecCam_1", mtime_age_days=0.0)["data"]
+    assert data[first]["_synced_with"] == data[third]["_synced_with"] == _PEER
+    assert data["AI\\3"]["_synced_with"] == "profile_1"  # each page has its own
+    assert "_synced_with" not in data["AI\\1"]
+
+
+@pytest.mark.parametrize(
+    "own",
+    [{"sync": 0, "camsync": "SecCam_2"}, {"sync": 1, "camsync": ""}, {"sync": 1, "camsync": "SecCam_1"}],
+)
+def test_profile_1_not_copying_a_camera(own) -> None:
+    parsed = {
+        "Alerts\\1": own,
+        "Alerts\\3": {"sync": 1, "camsync": "SecCam_9"},
+        "Alerts\\4": {"sync": 0},
+    }
+    data = shape_reg(parsed, camera_short="SecCam_1", mtime_age_days=0.0)["data"]
+    assert data["Alerts\\3"]["_synced_with"] == "profile_1"
+    assert "_synced_with" not in data["Alerts\\1"]
+    assert "_synced_with" not in data["Alerts\\4"]
+
+
+@pytest.mark.parametrize(
+    ("first", "label"),
+    [
+        ({"sync": 1, "camsync": "SecCam_2"}, _PEER),
+        ({"sync": 0, "camsync": "SecCam_2"}, "profile_1"),
+        (None, "profile_1"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("asked", "first_page"), [("Alerts\\3", "Alerts\\1"), ("Motion\\2", "Motion")]
+)
+def test_reading_one_profile_looks_up_profile_1(monkeypatch, asked, first_page, first, label) -> None:
+    """The one page asked for can't show what profile 1 copies."""
+
+    def parse(short, key_path=None):
+        if key_path == asked:
+            return {asked: {"sync": 1, "camsync": "SecCam_9"}}, 0.0
+        assert key_path == first_page
+        if first is None:
+            raise BiNotFound("no such page")
+        return {first_page: first}, 0.0
+
+    monkeypatch.setattr(tools_reg.reg_mod, "parse_reg", parse)
+    out = tools_reg._tool_get_reg(None, {"camera": "SecCam_1", "key_path": asked})
+    assert out["data"] == {asked: {"sync": 1, "camsync": "SecCam_9", "_synced_with": label}}
+
+
+def test_a_failed_lookup_is_an_error(monkeypatch) -> None:
+    """Not a guess: the label would point at settings that may not be in use."""
+
+    def parse(short, key_path=None):
+        if key_path == "AI\\3":
+            return {"AI\\3": {"sync": 1, "camsync": ""}}, 0.0
+        raise BiError("failed to parse")
+
+    monkeypatch.setattr(tools_reg.reg_mod, "parse_reg", parse)
+    with pytest.raises(BiError, match="failed to parse"):
+        tools_reg._tool_get_reg(None, {"camera": "SecCam_1", "key_path": "AI\\3"})
 
 
 def test_profile_1_never_annotated() -> None:
