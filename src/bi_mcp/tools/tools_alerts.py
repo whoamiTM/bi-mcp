@@ -69,8 +69,9 @@ def register() -> None:
             "'view' (filter; see schema for full enum), 'search' (memo substring). "
             "'limit' default 50; a cut list ends with a 'truncated' entry. Blue Iris sends "
             "at most the newest 2048 (raw=true doesn't say so). "
-            "**Alerts the AI cancelled are left out, also with view='all': pass "
-            "view='cancelled' for those** before concluding that nothing triggered. "
+            "**By default Blue Iris leaves out alerts its AI cancelled, also with view='all': "
+            "pass view='cancelled' for those** before concluding that nothing triggered. A camera "
+            "can also be set to show them here, or to delete them (then only bi_list_log has them). "
             "Crossover note: if 'view' is set to 'flagged', BI may also return *clip* "
             "items here; those clips lack the 'zones' field and their 'msec' is the "
             "clip length, not alert length." + OUTSIDE_TEXT
@@ -123,7 +124,7 @@ def register() -> None:
             "Forensic detail for one clip/alert: resolution, duration, AI/profile/"
             "schedule/zones active at trigger time. For an alert, pass its 'path' from "
             "bi_list_alerts, not its 'clip' (the shared parent recording: no memo or zones). "
-            "An alert's length is 'alertmsec'; 'msec', 'filesize' and 'filetype' are the "
+            "An alert's length is 'alertmsec'; 'msec' and 'filesize' are the "
             "parent recording's." + OUTSIDE_TEXT
         ),
         schema={

@@ -240,7 +240,9 @@ def test_descriptions_say_what_the_default_lists_leave_out(monkeypatch):
     alerts = _registered(tools_alerts, monkeypatch)
     text = alerts["bi_list_alerts"]["description"]
     assert "view='cancelled'" in text and "2048" in text
-    assert "alertmsec" in alerts["bi_get_clip_info"]["description"]
+    assert "By default" in text  # a camera option, "Hide canceled alerts"
+    info = alerts["bi_get_clip_info"]["description"]
+    assert "alertmsec" in info and "filetype" not in info  # filetype is the alert's own
     text = _registered(tools_clips, monkeypatch)["bi_list_clips"]["description"]
     assert "bi_get_timeline" in text and "4096" in text
 

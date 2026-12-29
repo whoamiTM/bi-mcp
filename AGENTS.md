@@ -123,8 +123,8 @@ limit of 50.
 
 ```
 bi_list_alerts(camera="SecCam_3", view="cancelled", limit=10)
-    → only the alerts the AI cancelled. No other view shows them, not even 'all':
-      check here before saying a camera didn't trigger
+    → only alerts the AI cancelled, by default in no other view ('all' too):
+      check before saying a camera didn't trigger
 bi_list_alerts(camera="SecCam_3", view="people", search="UPS")
     → person alerts whose memo contains "UPS"
 bi_list_clips(camera="SecCam_3", view="zoneb")

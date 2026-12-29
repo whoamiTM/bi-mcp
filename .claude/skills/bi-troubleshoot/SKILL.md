@@ -18,8 +18,9 @@ bi_list_alerts(camera="<short>", limit=50)
 bi_list_alerts(camera="<short>", limit=50, view="cancelled")
 ```
 
-The first leaves out alerts the AI cancelled; the second shows only those. A
-"missing" alert that is in the second list did trigger.
+By default the first leaves out alerts the AI cancelled; the second shows only
+those. A "missing" alert that is in the second list did trigger. If the camera is
+set to delete cancelled alerts, only `bi_list_log` shows them.
 
 Look at the time distribution, AI memo, and zone hits. Don't trust the
 user's framing alone — they may have miscounted, or the issue may be
