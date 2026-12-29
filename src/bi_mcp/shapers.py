@@ -1732,8 +1732,9 @@ def shape_actionset(
         },
     }
     copied = _copied_camera(parsed.get("Alerts\\1"), camera_short)
+    idle: list[str] = []
     if copied:
-        out["meta"]["alerts_copied_from"] = copied
+        idle.append(f"its Alerts page copies {copied}'s: read that camera's action set")
     if hook in ("on_trigger", "both"):
         block = collect("OnTrigger")
         if block is not None:
@@ -1742,4 +1743,11 @@ def shape_actionset(
         block = collect("OnReset")
         if block is not None:
             out["on_reset"] = block
+    idle += [
+        f"its {name} set is switched off"
+        for name in ("on_trigger", "on_reset")
+        if out.get(name, {}).get("enabled") is False
+    ]
+    if idle:
+        out["meta"]["rows_may_not_run"] = idle
     return _drop_empty(out)

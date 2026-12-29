@@ -70,8 +70,8 @@ def register() -> None:
             "preserved alongside (e.g. `command_raw`, `trig_source_raw`). "
             "Source data comes from the camera's .reg export, so changes "
             "made via the BI UI mid-session won't be visible until a "
-            "re-export. `meta.alerts_copied_from` names a camera whose Alerts "
-            "page this one copies: read that camera's action set too."
+            "re-export. `meta.rows_may_not_run` says why listed rows may "
+            "not be in use: the set is off, or the page copies another camera."
         ),
         schema={
             "type": "object",

@@ -414,9 +414,17 @@ def _select_fail_text(data: dict[str, Any], *, for_display: bool = False) -> str
     return None
 
 
-def _fail_reason(resp: dict[str, Any]) -> str:
-    """Best-effort human-readable reason from a ``result:"fail"`` envelope."""
+def _fail_reason(resp: dict[str, Any], token: str | None = None) -> str:
+    """Best-effort human-readable reason from a ``result:"fail"`` envelope,
+    without the session ``token`` or any other session it carries."""
     data = resp.get("data")
+    if isinstance(data, dict):
+        data = {k: v for k, v in data.items() if k != "session"}
+    said = _fail_text(data)
+    return said.replace(token, "(hidden)") if token else said
+
+
+def _fail_text(data: Any) -> str:
     if isinstance(data, dict):
         text = _select_fail_text(data, for_display=True)
         if text:
@@ -750,17 +758,18 @@ class BiClient:
             resp.pop("session", None)
             return resp
         verdict = _classify_fail(resp, body)
+        reason = _fail_reason(resp, body.get("session"))
         if verdict is None and _is_mutating_body(cmd, body):
             log.debug("cmd=%s unclassifiable fail on a write — not retrying", cmd)
-            raise BiError(f"Blue Iris cmd={cmd} failed: {_fail_reason(resp)}")
+            raise BiError(f"Blue Iris cmd={cmd} failed: {reason}")
         if verdict is False:
-            log.debug("cmd=%s failed (non-auth): %s — not retrying", cmd, _fail_reason(resp))
-            raise BiError(f"Blue Iris cmd={cmd} failed: {_fail_reason(resp)}")
+            log.debug("cmd=%s failed (non-auth): %s — not retrying", cmd, reason)
+            raise BiError(f"Blue Iris cmd={cmd} failed: {reason}")
         log.info("cmd=%s returned auth-class fail; attempting one session re-login + retry", cmd)
         body["session"] = self._relogin(body.get("session"))
         resp = self._post(body)
         if resp.get("result") == "fail":
-            reason = _fail_reason(resp)
+            reason = _fail_reason(resp, body.get("session"))
             if _classify_fail(resp, body) is True:
                 raise BiAuthFailed(f"Blue Iris cmd={cmd} failed after re-login: {reason}")
             raise BiError(f"Blue Iris cmd={cmd} failed: {reason}")

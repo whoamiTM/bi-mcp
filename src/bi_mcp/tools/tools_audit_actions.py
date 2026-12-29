@@ -592,10 +592,10 @@ def _tool_audit_actions(client: BiClients, args: dict) -> Any:
             "cameras_skipped": sorted(skip_reasons),
             "skip_reasons": skip_reasons,
             "cameras_stale": stale,
-            "cameras_copying_alerts": {
-                cam: shaped["meta"]["alerts_copied_from"]
+            "rows_may_not_run": {
+                cam: shaped["meta"]["rows_may_not_run"]
                 for cam, shaped in shaped_by_camera.items()
-                if "alerts_copied_from" in shaped["meta"]
+                if "rows_may_not_run" in shaped["meta"]
             },
             "hook": hook,
             "min_cohort": min_cohort,

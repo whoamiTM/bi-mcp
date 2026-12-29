@@ -875,8 +875,7 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
             "enabled": on_trigger_block.get("enabled"),
             "row_count": len(rows_out),
             "hook": "on_trigger",
-            # Set when this camera's Alerts page copies another camera's.
-            **{k: v for k, v in shaped_actions["meta"].items() if k == "alerts_copied_from"},
+            **{k: v for k, v in shaped_actions["meta"].items() if k == "rows_may_not_run"},
         },
         "log_cross_reference": {
             "window_sec": _LOG_WINDOW_SEC,
@@ -897,13 +896,11 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
             "WAIT_GATE) or complex_predicate_evaluations, those cover "
             "cases where caller reasoning is error-prone. Cross-check against "
             "`log_cross_reference.observed_actions` to confirm what BI "
-            "actually did. If `actionset_meta.enabled` is false the whole "
-            "On Trigger set is switched off, so no row runs. Blue Iris sums "
+            "actually did. `actionset_meta.rows_may_not_run`, when present, says "
+            "why the rows may not be in use. Blue Iris sums "
             "repeated log lines under their last date, so anything listed in "
             "`repeated_lines_dated_later` may also have happened at this alert: "
             "its absence from `observed_actions` or `zone_events` proves nothing. "
-            "`actionset_meta.alerts_copied_from` names a camera whose Alerts page "
-            "this one copies: read that camera's action set too. "
             "`retrigger_in_window` is null when that leaves it unknown."
         ),
     }

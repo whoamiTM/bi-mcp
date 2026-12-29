@@ -689,19 +689,39 @@ def test_wait_that_can_still_cancel_the_rest_is_undetermined(setting):
     assert got["released"] is (None if setting else True)
 
 
-_COPIES = {"Alerts\\1": {"sync": 1, "camsync": "b"}, "Alerts\\OnTrigger": {"enabled": 1}}
+_COPIES_B = "its Alerts page copies b's: read that camera's action set"
+_OFF = "its on_trigger set is switched off"
 
 
-def test_action_tools_say_when_the_alerts_page_copies_another_camera(monkeypatch):
-    """bi_get_reg labelled this; the action tools showed rows that may not be in use."""
+@pytest.mark.parametrize(
+    ("page", "enabled", "says"),
+    [
+        ({"sync": 1, "camsync": "b"}, 1, [_COPIES_B]),
+        ({"sync": 0, "camsync": "b"}, 0, [_OFF]),
+        ({"sync": 1, "camsync": "b"}, 0, [_COPIES_B, _OFF]),
+        ({"sync": 0, "camsync": "b"}, 1, None),
+    ],
+)
+def test_every_action_tool_says_when_the_rows_may_not_run(monkeypatch, page, enabled, says):
+    """Rows of a copied Alerts page or a switched-off set were listed like any other."""
+    parsed = {
+        "Alerts\\1": page,
+        "Alerts\\OnTrigger": {"enabled": enabled},
+        "Alerts\\OnTrigger\\0": {"type": 5, "enabled": 1},
+    }
     for t in (tools_actionset, tools_audit_actions):
-        monkeypatch.setattr(t.reg_mod, "parse_reg", lambda *a, **k: (_COPIES, 0.0))
+        monkeypatch.setattr(t.reg_mod, "parse_reg", lambda *a, **k: (parsed, 0.0))
     got = tools_actionset._tool_get_actionset(MagicMock(), {"camera": "a"})
-    assert got["meta"]["alerts_copied_from"] == "b"
+    assert got["meta"].get("rows_may_not_run") == says
     audit = tools_audit_actions._tool_audit_actions(MagicMock(), {"cameras": ["a"]})
-    assert audit["meta"]["cameras_copying_alerts"] == {"a": "b"}
+    assert audit["meta"]["rows_may_not_run"] == ({"a": says} if says else {})
+    explained = _explain(monkeypatch, header={"enabled": enabled}, log=[], page=page)
+    assert explained["actionset_meta"].get("rows_may_not_run") == says
 
 
-def test_explain_says_when_the_alerts_page_copies_another_camera(monkeypatch):
-    out = _explain(monkeypatch, header={"enabled": 1}, log=[], page={"sync": 1, "camsync": "b"})
-    assert out["actionset_meta"]["alerts_copied_from"] == "b"
+@pytest.mark.parametrize("data", [{"session": "NEW"}, {"code": 5, "session": "NEW"}, "bad TOK", {"reason": "bad TOK"}])
+def test_failure_reason_has_no_session_token(data):
+    from bi_mcp.client import _fail_reason
+
+    said = _fail_reason({"data": data}, "TOK")
+    assert "TOK" not in said and "NEW" not in said and said
