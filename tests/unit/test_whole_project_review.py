@@ -14,7 +14,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from bi_mcp import cli, reg
-from bi_mcp.errors import BiAdminRequired, BiBadRequest, BiMutationsDisabled, BiNotFound
+from bi_mcp.errors import BiAdminRequired, BiBadRequest, BiError, BiMutationsDisabled, BiNotFound
 from bi_mcp.tools import (
     tools_actionset,
     tools_alert_image,
@@ -113,14 +113,17 @@ def test_misspelled_view_is_refused(tool):
 
 @pytest.mark.parametrize("tool", [*_LISTS, tools_timeline._tool_get_timeline])
 def test_window_that_matches_nothing_is_refused(tool):
-    client = MagicMock()
-    client.call.return_value = []
+    client = _client(dict.fromkeys(("alertlist", "cliplist", "timeline"), []))
+    with pytest.raises(BiBadRequest, match="enddate 0"):
+        tool(client, {"camera": "Front", "startdate": 0, "enddate": 0})
     with pytest.raises(BiBadRequest, match="after enddate"):
         tool(client, {"camera": "a", "startdate": "-1h", "enddate": "-2h"})
     with pytest.raises(BiBadRequest, match="in the future"):
         tool(client, {"camera": "a", "startdate": int(time.time()) + 86400})
     client.call.assert_not_called()
-    tool(client, {"camera": "a", "startdate": int(time.time()) + 5})  # clocks differ
+    tool(client, {"camera": "Front", "startdate": int(time.time()) + 100})  # clocks differ
+    sent = client.call.call_args.kwargs
+    assert sent["startdate"] <= sent.get("enddate", sent["startdate"])
 
 
 def test_log_since_in_the_future_is_refused():
@@ -134,23 +137,88 @@ def test_every_kind_of_time_is_range_checked(value):
         parse_since(value)
 
 
-@pytest.mark.parametrize("arg", ["camera", "obj", "match", "regex"])
-def test_empty_log_filter_is_refused(arg):
+@pytest.mark.parametrize(
+    ("arg", "value"),
+    [("camera", ""), ("obj", ""), ("match", ""), ("regex", ""), ("match", "  "), ("levels", []), ("levels", "[]")],
+)
+def test_empty_log_filter_is_refused(arg, value):
     with pytest.raises(BiBadRequest, match=f"'{arg}' is empty"):
-        tools_log._tool_list_log(MagicMock(), {arg: ""})
+        tools_log._tool_list_log(MagicMock(), {arg: value})
+
+
+_CAMLIST = [
+    {"optionValue": "Index", "group": ["Front"]},
+    {"optionValue": "Front", "optionDisplay": "Front door"},
+]
+
+
+def _client(cmds):
+    """Answers each command from `cmds`, and camlist with one camera."""
+    replies = {"camlist": _CAMLIST, **cmds}
+    client = MagicMock()
+    client.call.side_effect = client.admin_call.side_effect = lambda cmd, **k: replies[cmd]
+    return client
+
+
+def test_timeline_of_an_unknown_camera_is_refused():
+    """Blue Iris answers it with every camera's activity."""
+    client = _client({"timeline": {"alerts": [], "clips": []}})
+    with pytest.raises(BiBadRequest) as e:
+        tools_timeline._tool_get_timeline(client, {"camera": "Frnt"})
+    assert str(e.value) == "There is no camera or group 'Frnt'. Blue Iris has: Index, Front."
+    for ok in ("Front", "front", "index"):
+        tools_timeline._tool_get_timeline(client, {"camera": ok})
+
+
+def test_log_camera_must_be_one_camera():
+    """The log matches names exactly, so a near miss read as "nothing logged"."""
+    line = {"obj": "Front", "msg": "x", "date": 1}
+    client = _client({"log": [line, {**line, "obj": "App"}]})
+    assert tools_log._tool_list_log(client, {"camera": "front"})["matched"] == 1
+    for bad in ("Index", "Frnt"):
+        with pytest.raises(BiBadRequest) as e:
+            tools_log._tool_list_log(client, {"camera": bad})
+        assert str(e.value) == (
+            f"There is no camera {bad!r}. Blue Iris has: Front. "
+            "Leave 'camera' out for every camera's entries, or use 'obj' for other names."
+        )
+
+
+@pytest.mark.parametrize("reply", [{"busy": 1}, "x", None])
+def test_unusable_replies_are_errors(monkeypatch, reply):
+    with pytest.raises(BiError, match="log returned an unexpected payload"):
+        tools_log._tool_list_log(_client({"log": reply}), {})
+    with pytest.raises(BiError, match="log returned an unexpected payload"):
+        _explain(monkeypatch, header={"enabled": 1}, log=reply)
+    with pytest.raises(BiError, match="camlist returned an unexpected payload"):
+        tools_timeline._tool_get_timeline(_client({"camlist": reply, "timeline": {}}), {"camera": "a"})
+
+
+def test_nothing_logged_is_an_empty_list(monkeypatch):
+    """With nothing newer, Blue Iris answers log with no data at all."""
+    bare = {"result": "success"}
+    assert tools_log._tool_list_log(_client({"log": bare}), {}) == {"entries": [], "scanned": 0, "matched": 0}
+    assert _explain(monkeypatch, header={}, log=bare)["log_cross_reference"]["observed_actions"] == []
+
+
+def test_actionset_without_a_header_value_is_unknown(monkeypatch):
+    parsed = {"Alerts\\OnTrigger\\0": {"type": 5, "enabled": 1}}
+    monkeypatch.setattr(tools_actionset.reg_mod, "parse_reg", lambda *a, **k: (parsed, 0.0))
+    out = tools_actionset._tool_get_actionset(None, {"camera": "a"})
+    assert out["on_trigger"]["enabled"] is None
 
 
 @pytest.mark.parametrize("tool", _LISTS)
 def test_empty_search_is_refused(tool):
-    with pytest.raises(BiBadRequest, match="'search' is empty"):
-        tool(MagicMock(), {"camera": "a", "search": ""})
+    for blank in ("", " "):
+        with pytest.raises(BiBadRequest, match="'search' is empty"):
+            tool(MagicMock(), {"camera": "a", "search": blank})
 
 
 def test_raw_log_is_filtered():
-    client = MagicMock()
-    mine = {"obj": "a", "level": 2, "msg": "Signal lost", "date": 1}
-    client.admin_call.return_value = [mine, {**mine, "obj": "b"}, {**mine, "level": 0}, {**mine, "msg": "x"}]
-    args = {"camera": "a", "levels": [2], "match": "signal", "raw": True}
+    mine = {"obj": "Front", "level": 2, "msg": "Signal lost", "date": 1}
+    client = _client({"log": [mine, {**mine, "obj": "b"}, {**mine, "level": 0}, {**mine, "msg": "x"}]})
+    args = {"camera": "Front", "levels": [2], "match": "signal", "raw": True}
     assert tools_log._tool_list_log(client, args) == [mine]
 
 
@@ -257,42 +325,100 @@ class _Key:
         return list(self._s)
 
 
-def test_reg_credentials_are_redacted():
+_TAG = re.compile(r"\(hidden #[0-9a-f]{12}\)")
+
+
+def _shown(short="", **vals):
+    return reg._walk(_Key("K", vals), short=short)["K"]
+
+
+def test_reg_credentials_are_hidden():
     """Broadcast and plate-reader keys sit in subkeys that a full read returns."""
-    secrets = {"ippw": "Zm9v", "pushpw": "a", "flashpw": "b", "flashkey": "c", "alpr_token": "d"}
+    secrets = {"ippw": "Zm9v", "pushpw": "a", "FlashKey": "c", "alpr_token": "d", "web_headers": "X: S", "apikey": ["l"]}
     plain = {"token": "000", "flashuser": "", "pushpw2": 3, "accel_key": 0}
-    got = reg._walk(_Key("WebCam", {**secrets, **plain}))["WebCam"]
-    assert {k: got[k] for k in secrets} == dict.fromkeys(secrets, reg.REDACTED)
+    got = _shown(**secrets, **plain)
+    assert [k for k in secrets if not _TAG.fullmatch(got[k])] == []
     assert {k: got[k] for k in plain} == plain
-    assert "raw=true" in reg.REDACTED
     # Empty stays empty: "not set" is worth knowing and gives nothing away.
-    assert reg._walk(_Key("WebCam", {"flashkey": ""})) == {"WebCam": {"flashkey": ""}}
+    assert _shown(flashkey="", web_headers="") == {"flashkey": "", "web_headers": ""}
+
+
+@pytest.mark.parametrize("proto", [{"web_proto1": 0}, {"web_proto1": 1}, {}, {"web_proto1": 9}])
+@pytest.mark.parametrize(
+    ("path", "host"),
+    [
+        ("host/admin?camera=c&trigger&user=u&pw=hunter2", "host "),
+        ("host:81/with/key/hunter2", "host:81 "),
+        ("http://host/hunter2", "http://host "),
+        ("[fe80::1]:81/hunter2", "[fe80::1]:81 "),
+        ("bob:pa@hunter2@host/x", ""),
+        ("bob:12/hunter2@host/x", ""),
+        ("hunter2 &TYPE/x", ""),
+        (["hunter2"], ""),
+    ],
+)
+def test_web_address_shows_only_the_host(proto, path, host):
+    got = _shown(web_path=path, web_params='{"key":"hunter2"}', **proto)
+    assert re.fullmatch(re.escape(host) + _TAG.pattern, got["web_path"])
+    assert _TAG.fullmatch(got["web_params"])
+
+
+def test_mqtt_and_a_bare_host_stay_readable():
+    mqtt = {"web_proto1": 2, "web_path": "ai/SecCam_3/motion", "web_params": '{"t":"&TYPE","memo":"&MEMO"}'}
+    assert _shown(**mqtt) == mqtt
+    assert _shown(web_proto1=0, web_path="host:81") == {"web_proto1": 0, "web_path": "host:81"}
+    assert _shown(objects="person,car:80", uri="rtsp://10.0.0.9:554/live?channel=1") == {
+        "objects": "person,car:80", "uri": "rtsp://10.0.0.9:554/live?channel=1",
+    }  # fmt: skip
 
 
 @pytest.mark.parametrize(
-    ("value", "shown"),
+    "text",
     [
-        ("api.telegram.org/bot123456:AAE-x_9/sendMessage?chat_id=5", "api.telegram.org/bot***/sendMessage?chat_id=5"),
-        ("http://bob:hunter2@10.0.0.9/x", "http://***@10.0.0.9/x"),
-        ("ntfy/x?auth=abc&q=1", "ntfy/x?auth=***&q=1"),
-        ("api/x?access_token=abc&apikey=d&q=1", "api/x?access_token=***&apikey=***&q=1"),
-        ('{"token": "abc", "user":"u", "message":"&NAME"}', '{"token": "***", "user":"u", "message":"&NAME"}'),
-        ("token=abc", "token=***"),
-        ("hooks.slack.com/services/T0/B0/xyz", "hooks.slack.com/services/***"),
-        ("discord.com/api/webhooks/12/tok", "discord.com/api/webhooks/***"),
-        ("ha:8123/api/webhook/motion-abc?x=1", "ha:8123/api/webhook/***?x=1"),
-        ("ai/SecCam_3/motion", "ai/SecCam_3/motion"),
-        ("person,car:80", "person,car:80"),
-        ('{"trigger":"&TYPE","memo":"&MEMO"}', '{"trigger":"&TYPE","memo":"&MEMO"}'),
-        ("rtsp://10.0.0.9:554/live?channel=1", "rtsp://10.0.0.9:554/live?channel=1"),
+        "rtsp://bob:pa@hunter2@10.0.0.9/x", "x?pass=hunter2", "x key=hunter2", '{"key": "hunter2"}',
+        '{"token":hunter2}', "Authorization: Bearer hunter2", "bot123:hunter2", "api/webhook/hunter2",
+        "hooks.slack.com/services/T0/hunter2",
+    ],
+)  # fmt: skip
+def test_known_secrets_in_shown_text_are_masked(text):
+    got = _shown(web_proto1=2, web_params=text)["web_params"]
+    assert "hunter2" not in got and _TAG.search(got)
+
+
+def test_hidden_tag_tells_equal_from_different(monkeypatch):
+    def tag(value, short=""):
+        return _shown(short, web_headers=value)["web_headers"]
+
+    assert tag("a") == tag("a") != tag("b")
+    assert tag("cam=Front", "Front") == tag("cam=Back", "Back")
+    before = tag("a")
+    monkeypatch.setattr(reg, "_TAG_KEY", b"another process")
+    assert tag("a") != before
+
+
+@pytest.mark.parametrize(
+    ("field", "row"),
+    [
+        ("headers", lambda cam, s: {"web_path": "ha:8123/x", "web_headers": f"Bearer {s}"}),
+        ("path", lambda cam, s: {"web_path": f"ha:8123/admin?camera={cam}&pw={s}"}),
+        ("payload", lambda cam, s: {"web_path": "ha:8123/x", "web_params": f"cam={cam} token={s}"}),
     ],
 )
-def test_secrets_inside_text_are_masked(value, shown):
-    assert reg._walk(_Key("K", {"web_path": value})) == {"K": {"web_path": shown}}
+def test_audit_sees_a_different_secret(monkeypatch, field, row):
+    secrets = {"A": "NEW", "B": "NEW", "C": "NEW", "D": "OLD"}
 
+    def parse(cam, key_path=None):
+        vals = {"type": 3, "enabled": 1, "web_proto1": 0, **row(cam, secrets[cam])}
+        return reg._walk(_Key("0", vals), prefix="Alerts\\OnTrigger\\0", short=cam), 0.0
 
-def test_web_headers_are_hidden():
-    assert reg._walk(_Key("K", {"web_headers": "Authorization: Bearer S"})) == {"K": {"web_headers": reg.REDACTED}}
+    monkeypatch.setattr(tools_audit_actions.reg_mod, "parse_reg", parse)
+    out = tools_audit_actions._tool_audit_actions(MagicMock(), {"cameras": list(secrets)})
+    assert "OLD" not in str(out) and "NEW" not in str(out)
+    (cohort,) = out["cohorts"]
+    assert [o["field"] for o in cohort["outliers"]] == [field]
+    secrets["D"] = "NEW"
+    (cohort,) = tools_audit_actions._tool_audit_actions(MagicMock(), {"cameras": list(secrets)})["cohorts"]
+    assert cohort["outliers"] == []
 
 
 # --- bi_audit_actions with nothing to audit ----------------------------------
@@ -327,7 +453,9 @@ def _explain(monkeypatch, *, header, log, **args):
     client.call.return_value = {
         "camera": "a", "path": "@1.bvr", "date": ts, "memo": "person:80%", "alertmsec": 5,
     }  # fmt: skip
-    client.admin_call.return_value = [{**e, "date": ts + e["date"]} for e in log]
+    client.admin_call.return_value = (
+        [{**e, "date": ts + e["date"]} for e in log] if isinstance(log, list) else log
+    )
     parsed = {"Alerts\\OnTrigger\\0": {"type": 5, "enabled": 1}}
     if header is not None:
         parsed["Alerts\\OnTrigger"] = header

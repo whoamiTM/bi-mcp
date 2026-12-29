@@ -854,6 +854,8 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
             "log_raw_repeated_later": later_raw,
         }
 
+    log_raw = shapers.log_entries(log_raw)
+
     # Walk the RAW log entries: they carry ``date`` as an epoch int,
     # which shape_log converts to ISO. We want both — epoch for window
     # math, the ISO/shaped form for output.
@@ -929,15 +931,12 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
             )
         )
 
-    # None when the export doesn't say.
-    set_enabled = (parsed.get("Alerts\\OnTrigger") or {}).get("enabled")
-
     return {
         "alert": alert_facts,
         "actionset_meta": {
             "reg_mtime_age_days": age_days,
             "stale": age_days > 7.0,
-            "enabled": None if set_enabled is None else bool(set_enabled),
+            "enabled": on_trigger_block.get("enabled"),
             "row_count": len(rows_out),
             "hook": "on_trigger",
         },

@@ -10,7 +10,7 @@ from .. import shapers
 from ..client import BiClients
 from ..errors import BiAdminRequired, BiBadRequest
 from ..utils.logging import log_tool_usage
-from ..utils.time import parse_since, refuse_empty, refuse_future
+from ..utils.time import known_camera, parse_since, refuse_empty, refuse_future
 from .registry import register_tool
 from .tools_status import COMMON_SCHEMA
 
@@ -49,7 +49,7 @@ def _tool_list_log(client: BiClients, args: dict) -> Any:
     if "match" in args and "regex" in args:
         raise ValueError("match and regex are mutually exclusive — pick one")
 
-    refuse_empty(args, "camera", "obj", "match", "regex")
+    refuse_empty(args, "camera", "obj", "match", "regex", "levels")
 
     payload: dict[str, Any] = {}
     if "since" in args and args["since"] is not None:
@@ -70,6 +70,7 @@ def _tool_list_log(client: BiClients, args: dict) -> Any:
                 ) from e
         if not isinstance(raw_levels, list) or not all(isinstance(x, int) for x in raw_levels):
             raise ValueError("levels must be a list of ints, e.g. [0,1,2] or [3]")
+        refuse_empty({"levels": raw_levels}, "levels")
         levels = raw_levels
 
     regex_pat: "re.Pattern[str] | None" = None
@@ -94,6 +95,14 @@ def _tool_list_log(client: BiClients, args: dict) -> Any:
             "or grant admin to the existing BI_USER."
         )
 
+    if args.get("camera"):
+        obj_match = known_camera(
+            client.admin_call("camlist"),
+            args["camera"],
+            group_ok=False,
+            advice=" Leave 'camera' out for every camera's entries, or use 'obj' for other names.",
+        )
+
     raw = client.admin_call("log", **payload)
     if args.get("raw"):
         # Filters and an explicit limit still apply; the entries stay verbatim.
@@ -105,7 +114,7 @@ def _tool_list_log(client: BiClients, args: dict) -> Any:
         )  # fmt: skip
         return raw if args.get("limit") is None else raw[: max(0, limit)]
 
-    shaped = shapers.shape_log(raw, limit=10_000_000)
+    shaped = shapers.shape_log(shapers.log_entries(raw), limit=10_000_000)
     scanned = len(shaped)
 
     filters_active = any(x is not None for x in (obj_match, levels, match, regex_pat))
@@ -145,7 +154,7 @@ def register() -> None:
             "Filters:\n"
             "  since   — UTC epoch sec, ISO-8601 with a time zone, or '-15m'/'-2h'/'-1d' "
             "(server-side via aftertime)\n"
-            "  camera  — exact match on entry.obj (clone cameras log under "
+            "  camera  — one camera's entries (clone cameras log under "
             "their own short names)\n"
             "  obj     — exact match on entry.obj (escape hatch: 'App', "
             "'MQTT', 'DB', 'AI_Input', drive letters, usernames)\n"
@@ -176,7 +185,7 @@ def register() -> None:
                 "camera": {
                     "type": "string",
                     "description": (
-                        "Exact match on entry.obj. Clone cameras (e.g. SecCam_11AI) "
+                        "One camera's entries, by short name. Clone cameras (e.g. SecCam_11AI) "
                         "have their own short names and log separately."
                     ),
                 },

@@ -9,7 +9,7 @@ from .. import shapers
 from ..client import BiClients
 from ..errors import BiBadRequest
 from ..utils.logging import log_tool_usage
-from ..utils.time import date_window
+from ..utils.time import date_window, known_camera
 from .registry import register_tool
 from .tools_status import COMMON_SCHEMA
 
@@ -29,11 +29,12 @@ def _tool_get_timeline(client: BiClients, args: dict) -> Any:
     # missing enddate to now, and default a fully-bare call to a trailing 24h
     # window (matching the tool's name; a rangeless query returns empty spans).
     if "startdate" in payload and "enddate" not in payload:
-        payload["enddate"] = int(time.time())
+        payload["enddate"] = max(int(time.time()), payload["startdate"])
     elif "startdate" not in payload and "enddate" not in payload:
         now = int(time.time())
         payload["enddate"] = now
         payload["startdate"] = now - 86400
+    payload["camera"] = known_camera(client.call("camlist"), args["camera"], group_ok=True)
     raw = client.call("timeline", **payload)
     if args.get("raw"):
         return raw

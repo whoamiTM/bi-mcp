@@ -57,7 +57,8 @@ def register() -> None:
             "and alert action definitions (Alerts\\OnTrigger). Optional 'key_path' "
             "limits the response to that subtree (e.g. 'AI\\\\3' for profile 3 "
             "AI config). Returns staleness warning if the .reg file is >7 days old. "
-            "Passwords, service keys and web headers are hidden, also with raw=true."
+            "Passwords, service keys, web headers and all of an http(s) web action but "
+            "its host show as '(hidden #tag)', also with raw=true: see them in Blue Iris."
         ),
         schema={
             "type": "object",

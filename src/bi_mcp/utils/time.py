@@ -7,7 +7,7 @@ import time
 from datetime import datetime
 from typing import Any
 
-from ..errors import BiBadRequest
+from ..errors import BiBadRequest, BiError
 
 
 _REL_RE = re.compile(r"^-(\d+)([smhd])$")
@@ -80,6 +80,8 @@ def date_window(args: dict[str, Any]) -> dict[str, int]:
                 out[k] = parse_since(args[k], arg_name=k)
             except ValueError as e:
                 raise BiBadRequest(str(e)) from e
+    if out.get("enddate") == 0:
+        raise BiBadRequest("enddate 0 is 1970, so nothing can match. Leave it out for 'until now'.")
     if "startdate" in out:
         refuse_future(out["startdate"], "startdate")
         if out["startdate"] > out.get("enddate", out["startdate"]):
@@ -100,8 +102,27 @@ _VIEWS = (
 def refuse_empty(args: dict[str, Any], *names: str) -> None:
     """An empty filter would match everything, as if it had not been given."""
     for k in names:
-        if args.get(k) == "":
+        value = args.get(k)
+        if value == [] or (isinstance(value, str) and not value.strip()):
             raise BiBadRequest(f"'{k}' is empty. Leave it out to not filter by it.")
+
+
+def known_camera(camlist: Any, camera: str, *, group_ok: bool, advice: str = "") -> str:
+    """``camera`` as Blue Iris spells it, or refuse. For commands that don't check
+    it: `timeline` answers an unknown name with every camera's activity, and the
+    log is matched here, where a near miss would find nothing."""
+    if not isinstance(camlist, list):
+        raise BiError(f"camlist returned an unexpected payload: {type(camlist).__name__}, not a list")
+    names = [
+        str(c["optionValue"])
+        for c in camlist
+        if isinstance(c, dict) and c.get("optionValue") and (group_ok or "group" not in c)
+    ]
+    for name in names:
+        if name.casefold() == str(camera).casefold():
+            return name
+    what = "camera or group" if group_ok else "camera"
+    raise BiBadRequest(f"There is no {what} {camera!r}. Blue Iris has: {', '.join(names)}.{advice}")
 
 
 def list_filters(args: dict[str, Any]) -> dict[str, Any]:

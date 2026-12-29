@@ -194,8 +194,8 @@ def _validate_input_for_sdk() -> bool:
     absent). False only where the decorator does it, so we never
     double-validate and never change its message.
 
-    This matters because `bi_set_camera` (the only tool declaring
-    ``additionalProperties: false``) silently ignores unrecognised keys, so an
+    This matters because `bi_set_camera` (which declares
+    ``additionalProperties: false``, as every tool does) silently ignores unrecognised keys, so an
     unvalidated typo'd extra property is dropped while the remaining valid op
     — reboot, reset — still executes on real hardware. Module-scope, like
     `_reraise_unhandled_for_sdk`, so the policy is reachable from tests

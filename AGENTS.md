@@ -80,7 +80,9 @@ you need, or when a future BI build's response shape doesn't match the
 shaper. On `bi_list_alerts`/`bi_list_clips`/`bi_list_log` an explicit
 `limit` still caps the raw list, and `bi_list_log`'s filters still apply (entries
 stay verbatim). Two things are never shown, raw or not: the session token, and
-passwords, service keys and web headers in `.reg` exports. On
+secrets in `.reg` exports (passwords, service keys, web headers, and all of an
+http(s) web action but its host). Those show as `(hidden #tag)`: equal tags mean
+equal values within one server run. Look in Blue Iris for the value itself. On
 `bi_set_camera`, `bi_set_profile` and `bi_update_record`, `raw=true` raises
 when the reply was lost or had no `success`, or the change couldn't be verified, with the previous
 values in the message (a reboot whose stream dip wasn't seen is normal, and

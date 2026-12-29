@@ -21,6 +21,8 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
+from .errors import BiError
+
 # ---------------------------------------------------------------------------
 # helpers
 # ---------------------------------------------------------------------------
@@ -226,6 +228,17 @@ def shape_camera_config(raw: Any, short_name: str) -> dict[str, Any] | None:
         ):
             return _drop_empty_camlist(_replace_ts(cam, _CAMLIST_TS_KEYS))
     return None
+
+
+def log_entries(raw: Any) -> list[Any]:
+    """The `log` reply as a list. With nothing newer than ``aftertime``, BI
+    (5.9.9.71) answers a bare success with no data. Any other reply that isn't a
+    list can't be read, and must not pass for "nothing happened"."""
+    if raw == {"result": "success"}:
+        return []
+    if not isinstance(raw, list):
+        raise BiError(f"log returned an unexpected payload: {type(raw).__name__}, not a list")
+    return raw
 
 
 def shape_log(raw: Any, limit: int = 100) -> list[dict[str, Any]]:
@@ -1654,7 +1667,8 @@ def shape_actionset(
             return None
         actions.sort(key=lambda a: a["index"])
         return {
-            "enabled": bool(header.get("enabled", 0)),
+            # None when the export doesn't say.
+            "enabled": bool(header["enabled"]) if "enabled" in header else None,
             "declared_count": header.get("count"),
             "actions": actions,
         }

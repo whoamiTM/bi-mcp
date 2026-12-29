@@ -33,7 +33,6 @@ the most recent re-export. Stale cameras (mtime > 7 days) are listed in
 
 from __future__ import annotations
 
-import re
 from collections import Counter, defaultdict
 from typing import Any, Iterable
 
@@ -78,27 +77,17 @@ _SOFT_KIND_KEY: dict[str, tuple[str, ...]] = {
 }
 
 
-def _camera_short_token(value: Any, short: str) -> Any:
-    """Substitute a camera's short name with the ``<CAM>`` token inside
-    string values so per-camera paths like ``ai/SecCam_3/motion`` don't
-    false-positive as outliers.
+_camera_short_token = reg_mod.camera_short_token
 
-    Uses word-boundary matching to avoid mangling prefix-overlapping
-    names: substituting ``SecCam_1`` inside ``ai/SecCam_10/motion`` must
-    NOT yield ``ai/<CAM>0/motion``. The boundary requires that neither
-    neighbor character is alphanumeric or underscore — matching the
-    camera-short regex used by ``reg.resolve_reg_file``.
 
-    Non-string values pass through unchanged; lists recurse.
-    """
-    if isinstance(value, str):
-        if short not in value:
-            return value
-        pattern = rf"(?<![A-Za-z0-9_]){re.escape(short)}(?![A-Za-z0-9_])"
-        return re.sub(pattern, "<CAM>", value)
-    if isinstance(value, list):
-        return [_camera_short_token(v, short) for v in value]
-    return value
+def _path_template(row: dict[str, Any], short: str) -> Any:
+    """What identifies a web action across cameras. For http(s) that is the host
+    alone: the rest is hidden, and a camera with an old key must stay with its
+    cohort to show up as different."""
+    path = _camera_short_token(row.get("path", ""), short)
+    if row.get("protocol") != "mqtt" and isinstance(path, str):
+        return path.split(" ")[0] if not path.startswith("(hidden") else ""
+    return path
 
 
 def _soft_signature(
@@ -116,7 +105,7 @@ def _soft_signature(
     if kind == "do_command":
         return (hook_name, kind, ("command", row.get("command")))
     if kind == "web_or_mqtt":
-        templated = _camera_short_token(row.get("path", ""), short)
+        templated = _path_template(row, short)
         return (hook_name, kind, ("path_template", templated))
     fields = _SOFT_KIND_KEY.get(kind)
     if not fields:
@@ -148,7 +137,7 @@ def _row_signature(row: dict[str, Any], short: str, hook_name: str) -> tuple:
     if kind == "do_command":
         return (hook_name, kind, desc, ("command", row.get("command")))
     if kind == "web_or_mqtt":
-        templated = _camera_short_token(row.get("path", ""), short)
+        templated = _path_template(row, short)
         return (hook_name, kind, desc, ("path_template", templated))
     return (hook_name, kind, desc, None)
 
@@ -629,7 +618,8 @@ def register() -> None:
             "easy to spot. **Outliers are NOT necessarily bugs** — they "
             "may be intentional per-camera customizations (e.g. one "
             "camera filtering different trigger sources, or running a "
-            "narrower profile set). Present findings to the user as "
+            "narrower profile set). Passwords, web headers and http(s) "
+            "addresses show as '(hidden #tag)': equal tags mean equal values. Present findings to the user as "
             "'values worth confirming' and ask whether each is "
             "intentional. Pure read; no live BI connection."
         ),
