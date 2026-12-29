@@ -36,7 +36,9 @@ def fire(client, args, label, results):
     t0 = time.monotonic()
     try:
         r = TOOLS["bi_set_camera"](client, args)
-        results[label] = ("ok", time.monotonic() - t0, r)
+        # The tool returns a failed or unverified write; it doesn't raise.
+        landed = r.get("ok") is True and r.get("verified") is True
+        results[label] = ("ok" if landed else "unverified", time.monotonic() - t0, r)
     except Exception as e:
         results[label] = ("err", time.monotonic() - t0, f"{type(e).__name__}: {e}")
 
@@ -70,21 +72,23 @@ def main():
 
     print("firing two bi_set_camera calls on shared BiClients...")
     t0 = time.monotonic()
-    t_a.start()
-    t_b.start()
-    t_a.join()
-    t_b.join()
-    print(f"both returned after {time.monotonic() - t0:.2f}s\n")
+    try:
+        t_a.start()
+        t_b.start()
+        t_a.join()
+        t_b.join()
+        print(f"both returned after {time.monotonic() - t0:.2f}s\n")
 
-    for label in ("A", "B"):
-        status, dur, payload = results[label]
-        print(f"--- {label} ({status}, {dur:.2f}s) ---")
-        print(payload)
-        print()
-
-    # Restore.
-    print("restoring SecCam_10 to pre-state...")
-    TOOLS["bi_set_camera"](client, {"camera": CAMERA, "audio": pre_audio})
+        for label in ("A", "B"):
+            status, dur, payload = results[label]
+            print(f"--- {label} ({status}, {dur:.2f}s) ---")
+            print(payload)
+            print()
+    finally:
+        print("restoring SecCam_10 to pre-state...")
+        fire(client, {"camera": CAMERA, "audio": pre_audio}, "restore", results)
+        if results["restore"][0] != "ok":
+            print(f"RESTORE NOT CONFIRMED, check audio on {CAMERA}: {results['restore'][2]}")
 
     post = client.admin_call("camconfig", camera=CAMERA)
     print(f"post-restore: audio={post.get('audio')} output={post.get('output')}")

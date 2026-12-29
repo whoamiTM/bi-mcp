@@ -869,6 +869,29 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
                 }
             )
 
+    # Blue Iris folds repeats of a message into one line dated by the last one,
+    # so an action that ran at this alert can be inside a later line.
+    repeated_later: list[dict[str, Any]] = []
+    for raw_entry in log_raw if isinstance(log_raw, list) else []:
+        if not isinstance(raw_entry, dict) or raw_entry.get("obj") != camera:
+            continue
+        ts = raw_entry.get("date")
+        if not isinstance(ts, (int, float)) or ts <= alert_ts + _LOG_WINDOW_SEC:
+            continue
+        entry = shapers.shape_log([raw_entry], limit=1)[0]
+        cls = _classify_log_line(str(entry.get("msg", "")))
+        if cls and isinstance(entry.get("count"), int) and entry["count"] > 1:
+            repeated_later.append(
+                {
+                    "date": entry.get("date"),
+                    "epoch_offset_from_alert_sec": int(ts) - int(alert_ts),
+                    "count": entry["count"],
+                    "level": entry.get("level"),
+                    "msg": entry.get("msg"),
+                    **cls,
+                }
+            )
+
     zone_events = _extract_zone_events(log_window, camera)
     retrigger_in_window = _has_retrigger(log_window, camera, int(alert_ts))
     alert_ended = _alert_appears_ended(log_window, camera, int(alert_ts))
@@ -889,11 +912,15 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
             )
         )
 
+    # None when the export doesn't say.
+    set_enabled = (parsed.get("Alerts\\OnTrigger") or {}).get("enabled")
+
     return {
         "alert": alert_facts,
         "actionset_meta": {
             "reg_mtime_age_days": age_days,
             "stale": age_days > 7.0,
+            "enabled": None if set_enabled is None else bool(set_enabled),
             "row_count": len(rows_out),
             "hook": "on_trigger",
         },
@@ -903,6 +930,7 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
             "alert_appears_ended": alert_ended,
             "retrigger_in_window": retrigger_in_window,
             "observed_actions": observed_actions,
+            "repeated_actions_dated_later": repeated_later,
             "zone_events": zone_events,
         },
         "rows": rows_out,
@@ -915,7 +943,11 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
             "cross_zone_evaluation), those cover cases where caller "
             "reasoning is error-prone. Cross-check against "
             "`log_cross_reference.observed_actions` to confirm what BI "
-            "actually did."
+            "actually did. If `actionset_meta.enabled` is false the whole "
+            "On Trigger set is switched off, so no row runs. Blue Iris sums "
+            "repeated log lines under their last date, so an action listed in "
+            "`repeated_actions_dated_later` may also have run at this alert: "
+            "its absence from `observed_actions` proves nothing."
         ),
     }
 
@@ -967,7 +999,7 @@ def register() -> None:
                 },
             },
             "required": ["camera", "path"],
-            "additionalProperties": True,
+            "additionalProperties": False,
         },
         annotations={
             "readOnlyHint": True,

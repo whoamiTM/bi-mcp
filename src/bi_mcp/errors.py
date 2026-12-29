@@ -82,7 +82,8 @@ class BiAdminRequired(BiError):
     kind = "admin_required"
     hint = (
         "This tool requires admin Blue Iris credentials. Set BI_ADMIN_USER "
-        "and BI_ADMIN_PASS in bi-mcp/.env to a BI user with admin enabled."
+        "and BI_ADMIN_PASS in bi-mcp/.env to a BI user with admin enabled. "
+        "Then restart the MCP server: it reads permissions only when it logs in."
     )
 
 
@@ -98,7 +99,7 @@ class BiMutationsDisabled(BiError):
     kind = "mutations_disabled"
     hint = (
         "Mutating tools (bi_trigger_camera, bi_set_ptz_preset, bi_set_profile, "
-        "bi_export_clip, bi_update_record) are disabled by default. Set "
+        "bi_export_clip, bi_update_record, bi_set_camera) are disabled by default. Set "
         "BI_MCP_ALLOW_MUTATIONS=1 in bi-mcp/.env to enable them. Read "
         "AGENTS.md § Mutation patterns first."
     )

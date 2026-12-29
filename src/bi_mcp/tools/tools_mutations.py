@@ -260,7 +260,8 @@ def _pick_clipcreate_client(client: BiClients):
         "(manual § 6605: 'A user must have the Create clips privilege in "
         "order to create snapshots, create manual video recordings, or to "
         "crop and export video'). Fix: BI Console → Settings → Users → "
-        "<the chosen user> → check 'Create clips' → OK."
+        "<the chosen user> → check 'Create clips' → OK. Then restart the MCP "
+        "server: it reads permissions only when it logs in."
     )
 
 

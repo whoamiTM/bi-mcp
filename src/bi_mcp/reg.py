@@ -17,6 +17,7 @@ The returned dict shape is::
 
 Empty subkeys / value-less subkeys are dropped. Binary values
 (``REG_BINARY``) are encoded as ``{"_type": "binary", "hex": ..., "len": ...}``.
+Passwords and service keys that are set come back as ``REDACTED``.
 """
 
 from __future__ import annotations
@@ -58,6 +59,12 @@ _MAX_HIVE_KEYS = 100_000
 
 
 
+# Values that are passwords or service keys: the camera login, broadcast stream
+# keys and the plate-reader key. Not plain `token`: those are ONVIF profile names.
+_SECRET_NAME_RE = re.compile(r"(?:pw|pwd|pass|password|passwd|secret|key|alpr_token)$", re.IGNORECASE)
+REDACTED = "(set, not shown)"
+
+
 def _serialize(v: Any) -> Any:
     # python-registry returns mostly native types for ints / strings; binary
     # values come back as bytes. Hex-encode bytes so the result is portable.
@@ -92,7 +99,10 @@ def _walk(
     vals: dict[str, Any] = {}
     for val in key.values():
         try:
-            vals[val.name()] = _serialize(val.value())
+            value = val.value()
+            if isinstance(value, (str, bytes)) and value and _SECRET_NAME_RE.search(val.name()):
+                value = REDACTED
+            vals[val.name()] = _serialize(value)
         except (UnicodeDecodeError, RegistryParse.RegistryStructureDoesNotExist):
             continue
     if vals:

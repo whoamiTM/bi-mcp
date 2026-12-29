@@ -113,7 +113,7 @@ def register() -> None:
             "Snapshot of Blue Iris system state: active profile, schedule hold/run, "
             "CPU%, RAM, disk usage, uptime, DIO outputs, warnings."
         ),
-        schema={"type": "object", "properties": {**COMMON_SCHEMA}, "additionalProperties": True},
+        schema={"type": "object", "properties": {**COMMON_SCHEMA}, "additionalProperties": False},
         annotations={"readOnlyHint": True, "title": "Get BI status"},
     )
 
@@ -124,7 +124,7 @@ def register() -> None:
             "Blue Iris version/license, time zone, capabilities of the current user "
             "(admin/ptz/clips/etc), and available profile/schedule/stream names."
         ),
-        schema={"type": "object", "properties": {**COMMON_SCHEMA}, "additionalProperties": True},
+        schema={"type": "object", "properties": {**COMMON_SCHEMA}, "additionalProperties": False},
         annotations={"readOnlyHint": True, "title": "Get BI session info"},
     )
 
@@ -137,6 +137,6 @@ def register() -> None:
             "exposes inline. Use this instead of asking the user to screenshot "
             "Settings → Other."
         ),
-        schema={"type": "object", "properties": {**COMMON_SCHEMA}, "additionalProperties": True},
+        schema={"type": "object", "properties": {**COMMON_SCHEMA}, "additionalProperties": False},
         annotations={"readOnlyHint": True, "title": "Get BI system config"},
     )

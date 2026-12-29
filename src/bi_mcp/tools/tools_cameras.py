@@ -230,7 +230,7 @@ def register() -> None:
                 **COMMON_SCHEMA,
                 "limit": {"type": "integer", "description": "Cap number of cameras returned."},
             },
-            "additionalProperties": True,
+            "additionalProperties": False,
         },
         annotations={"readOnlyHint": True, "title": "List BI cameras"},
     )
@@ -255,7 +255,7 @@ def register() -> None:
                 },
             },
             "required": ["short"],
-            "additionalProperties": True,
+            "additionalProperties": False,
         },
         annotations={"readOnlyHint": True, "title": "Get BI camera config"},
     )
@@ -287,7 +287,7 @@ def register() -> None:
                 },
             },
             "required": ["short"],
-            "additionalProperties": True,
+            "additionalProperties": False,
         },
         annotations={"readOnlyHint": True, "title": "Get BI camera motion config"},
     )

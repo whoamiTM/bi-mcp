@@ -44,7 +44,7 @@ def _tool_list_alerts(client: BiClients, args: dict) -> Any:
         if args.get("limit") is not None and isinstance(raw, list):
             return raw[: max(0, limit)]
         return raw
-    return shapers.shape_alerts(raw, limit=limit)
+    return shapers.note_truncation(shapers.shape_alerts(raw, limit=limit), raw, "alerts")
 
 
 @log_tool_usage("bi_get_clip_info")
@@ -73,7 +73,7 @@ def register() -> None:
             "Optional 'startdate'/'enddate' accept unix epoch int, ISO-8601 "
             "('2026-05-27T14:09:02Z'), or relative shorthand ('-2h', '-1d'). "
             "'view' (filter; see schema for full enum), 'search' (memo substring). "
-            "'limit' default 50. "
+            "'limit' default 50; a cut list ends with a 'truncated' entry. "
             "Crossover note: if 'view' is set to 'flagged', BI may also return *clip* "
             "items here; those clips lack the 'zones' field and their 'msec' is the "
             "clip length, not alert length."
@@ -88,13 +88,13 @@ def register() -> None:
                 },
                 "startdate": {
                     "description": (
-                        "Earliest alert. Int (UTC sec), ISO-8601, or relative "
+                        "Earliest alert. Int (UTC sec), ISO-8601 with a time zone, or relative "
                         "shorthand like '-2h', '-1d'."
                     ),
                 },
                 "enddate": {
                     "description": (
-                        "Latest alert. Int (UTC sec), ISO-8601, or relative "
+                        "Latest alert. Int (UTC sec), ISO-8601 with a time zone, or relative "
                         "shorthand like '-2h', '-1d'."
                     ),
                 },
@@ -114,7 +114,7 @@ def register() -> None:
                 "limit": {"type": "integer", "description": "Max alerts (default 50). An explicit limit also caps raw=true output."},
             },
             "required": ["camera"],
-            "additionalProperties": True,
+            "additionalProperties": False,
         },
         annotations={"readOnlyHint": True, "title": "List BI alerts"},
     )
@@ -137,7 +137,7 @@ def register() -> None:
                 },
             },
             "required": ["path"],
-            "additionalProperties": True,
+            "additionalProperties": False,
         },
         annotations={"readOnlyHint": True, "title": "Get BI clip info"},
     )

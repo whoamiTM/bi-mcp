@@ -266,6 +266,21 @@ def shape_alerts(raw: Any, limit: int = 50) -> list[dict[str, Any]]:
     return out[: max(0, int(limit))]
 
 
+def note_truncation(shown: list[Any], raw: Any, noun: str) -> list[Any]:
+    """Append a last entry saying the list was cut, so a cut list can't pass for
+    the whole. Unchanged when everything is shown."""
+    total = len(raw) if isinstance(raw, list) else 0
+    if total <= len(shown):
+        return shown
+    return [
+        *shown,
+        {
+            "truncated": f"Showing the first {len(shown)} of {total} {noun} Blue Iris returned. "
+            "Raise 'limit' or narrow the dates to see the rest."
+        },
+    ]
+
+
 def shape_clip_info(raw: Any) -> dict[str, Any]:
     """Shape the `clipstats` response — forensic detail for one clip/alert.
 

@@ -87,7 +87,7 @@ def register() -> None:
                 },
             },
             "required": ["camera"],
-            "additionalProperties": True,
+            "additionalProperties": False,
         },
         annotations={"readOnlyHint": True, "title": "Get BI camera action set"},
     )

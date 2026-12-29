@@ -62,7 +62,7 @@ def register() -> None:
                 "camera": {"type": "string", "description": "Camera short name. Required."},
                 "startdate": {
                     "description": (
-                        "Window start. Int (UTC sec), ISO-8601, or relative shorthand "
+                        "Window start. Int (UTC sec), ISO-8601 with a time zone, or relative shorthand "
                         "like '-2h', '-1d'. If given without 'enddate', the end "
                         "defaults to now (so 'activity since T' works). Defaults to "
                         "24h before now when both bounds are omitted."
@@ -70,7 +70,7 @@ def register() -> None:
                 },
                 "enddate": {
                     "description": (
-                        "Window end. Int (UTC sec), ISO-8601, or relative shorthand "
+                        "Window end. Int (UTC sec), ISO-8601 with a time zone, or relative shorthand "
                         "like '-2h', '-1d'. Defaults to now if omitted."
                     ),
                 },
@@ -80,7 +80,7 @@ def register() -> None:
                 },
             },
             "required": ["camera"],
-            "additionalProperties": True,
+            "additionalProperties": False,
         },
         annotations={"readOnlyHint": True, "title": "Get BI timeline"},
     )

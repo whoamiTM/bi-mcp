@@ -137,7 +137,7 @@ def register() -> None:
             "dedup. This log is best for system events (profile changes, disk "
             "ops, logins, errors) and *aggregate* activity counts.\n\n"
             "Filters:\n"
-            "  since   — UTC epoch sec, ISO-8601, or '-15m'/'-2h'/'-1d' "
+            "  since   — UTC epoch sec, ISO-8601 with a time zone, or '-15m'/'-2h'/'-1d' "
             "(server-side via aftertime)\n"
             "  camera  — exact match on entry.obj (clone cameras log under "
             "their own short names)\n"
@@ -163,7 +163,7 @@ def register() -> None:
                 **COMMON_SCHEMA,
                 "since": {
                     "description": (
-                        "Earliest entry to return. Int (UTC sec), ISO-8601, or "
+                        "Earliest entry to return. Int (UTC sec), ISO-8601 with a time zone, or "
                         "relative shorthand like '-15m', '-2h', '-1d'."
                     ),
                 },
@@ -202,7 +202,7 @@ def register() -> None:
                 },
                 "limit": {"type": "integer", "description": "Max entries (default 100). An explicit limit also caps raw=true output."},
             },
-            "additionalProperties": True,
+            "additionalProperties": False,
         },
         annotations={"readOnlyHint": True, "title": "List BI log entries"},
     )

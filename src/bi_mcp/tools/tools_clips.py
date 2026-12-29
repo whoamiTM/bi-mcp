@@ -48,7 +48,7 @@ def _tool_list_clips(client: BiClients, args: dict) -> Any:
         if args.get("limit") is not None and isinstance(raw, list):
             return raw[: max(0, limit)]
         return raw
-    return shapers.shape_cliplist(raw, limit=limit)
+    return shapers.note_truncation(shapers.shape_cliplist(raw, limit=limit), raw, "clips")
 
 
 def register() -> None:
@@ -60,10 +60,10 @@ def register() -> None:
             "memo. Complementary to bi_list_alerts (clips include continuous "
             "recordings; alerts are AI/motion events). Requires 'camera' short name "
             "(or 'Index' for all). Optional 'view' (filter; see schema for full enum), "
-            "'startdate'/'enddate' accept unix epoch int, ISO-8601, or relative "
+            "'startdate'/'enddate' accept unix epoch int, ISO-8601 with a time zone, or relative "
             "shorthand ('-2h', '-1d'). 'search' (memo substring, server-side), "
             "'tiles' (true=one entry per day, useful for calendar views). 'limit' "
-            "default 50. Crossover note: alert-side view values (e.g. 'alerts', "
+            "default 50; a cut list ends with a 'truncated' entry. Crossover note: alert-side view values (e.g. 'alerts', "
             "'people', 'zonea') will return *alert* items in this response — they "
             "have an 'msec' field meaning alert length (not clip length) and lack "
             "the 'zones' field. UI3 v91 fixed a bug where this was mishandled."
@@ -78,13 +78,13 @@ def register() -> None:
                 },
                 "startdate": {
                     "description": (
-                        "Earliest clip. Int (UTC sec), ISO-8601, or relative "
+                        "Earliest clip. Int (UTC sec), ISO-8601 with a time zone, or relative "
                         "shorthand like '-2h', '-1d'."
                     ),
                 },
                 "enddate": {
                     "description": (
-                        "Latest clip. Int (UTC sec), ISO-8601, or relative "
+                        "Latest clip. Int (UTC sec), ISO-8601 with a time zone, or relative "
                         "shorthand like '-2h', '-1d'."
                     ),
                 },
@@ -107,7 +107,7 @@ def register() -> None:
                 "limit": {"type": "integer", "description": "Max clips returned (default 50). An explicit limit also caps raw=true output."},
             },
             "required": ["camera"],
-            "additionalProperties": True,
+            "additionalProperties": False,
         },
         annotations={"readOnlyHint": True, "title": "List BI clips"},
     )

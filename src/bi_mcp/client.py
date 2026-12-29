@@ -1007,7 +1007,8 @@ class BiClients:
                 "This tool requires admin BI credentials. Set BI_ADMIN_USER "
                 "and BI_ADMIN_PASS in bi-mcp/.env (create a dedicated admin "
                 "user in Blue Iris → Settings → Users), or grant admin to the "
-                "existing BI_USER."
+                "existing BI_USER. Then restart the MCP server: it reads "
+                "permissions only when it logs in."
             )
         return admin
 

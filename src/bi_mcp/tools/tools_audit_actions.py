@@ -40,7 +40,7 @@ from typing import Any, Iterable
 from .. import reg as reg_mod
 from .. import shapers
 from ..client import BiClients
-from ..errors import BiBadRequest, BiError
+from ..errors import BiBadRequest, BiError, BiNotFound
 from ..utils.logging import log_tool_usage
 from .registry import register_tool
 from .tools_status import COMMON_SCHEMA
@@ -546,6 +546,12 @@ def _tool_audit_actions(client: BiClients, args: dict) -> Any:
     cameras = args.get("cameras")
     if cameras is None:
         cameras = reg_mod.list_reg_cameras()
+        if not cameras:
+            reg_dir = reg_mod._reg_dir()  # noqa: SLF001
+            raise BiNotFound(
+                f"No .reg exports found in {reg_dir}, so nothing was audited. Export the "
+                "cameras there, or set BI_MCP_REG_DIR to the folder that holds them."
+            )
     elif not isinstance(cameras, list) or not all(isinstance(c, str) for c in cameras):
         raise BiBadRequest("bi_audit_actions 'cameras' must be a list of strings")
 
@@ -656,7 +662,7 @@ def register() -> None:
                     ),
                 },
             },
-            "additionalProperties": True,
+            "additionalProperties": False,
         },
         annotations={"readOnlyHint": True, "title": "Audit BI action-set cohort divergences"},
     )
