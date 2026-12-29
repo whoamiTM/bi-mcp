@@ -22,7 +22,7 @@ from ..errors import (
 )
 from ..utils.logging import log_tool_usage
 from .registry import register_tool
-from .tools_status import COMMON_SCHEMA
+from .tools_status import COMMON_SCHEMA, OUTSIDE_TEXT
 
 
 # BI reasons that mean "the camconfig path is unavailable to us" rather than
@@ -225,7 +225,7 @@ def register() -> None:
         _tool_list_cameras,
         description=(
             "List of all cameras and groups: online state, motion/trigger/alert counts, "
-            "stream bitrate/FPS/resolution, last alert time, error state."
+            "stream bitrate/FPS/resolution, last alert time, error state." + OUTSIDE_TEXT
         ),
         schema={
             "type": "object",

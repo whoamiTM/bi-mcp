@@ -42,7 +42,7 @@ from ..errors import BiAdminRequired, BiBadRequest, BiError
 from ..utils.logging import log_tool_usage
 from ..utils.time import database_list
 from .registry import register_tool
-from .tools_status import COMMON_SCHEMA
+from .tools_status import COMMON_SCHEMA, OUTSIDE_TEXT
 
 # ±2-minute log window around the alert timestamp. Most action results
 # (MQTT publish, email send, AI cancel) land within seconds; wait-row
@@ -823,7 +823,7 @@ def register() -> None:
             "(MQTT publishes, email/SMS/FTP results, AI cancellations). "
             "Simple filter matches (object-in-list, profile, source bit) "
             "are surfaced as raw facts; the caller decides FIRED vs "
-            "SUPPRESSED for those. Admin-gated (uses the log cmd)."
+            "SUPPRESSED for those. Admin-gated (uses the log cmd)." + OUTSIDE_TEXT
         ),
         schema={
             "type": "object",

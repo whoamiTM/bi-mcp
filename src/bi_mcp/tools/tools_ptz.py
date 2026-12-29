@@ -8,6 +8,7 @@ from .. import shapers
 from ..client import BiClients
 from ..errors import BiBadRequest
 from ..utils.logging import log_tool_usage
+from ..utils.time import known_camera
 from .registry import register_tool
 from .tools_status import COMMON_SCHEMA
 
@@ -19,6 +20,8 @@ def _tool_get_ptz_status(client: BiClients, args: dict) -> Any:
         raise BiBadRequest(
             "bi_get_ptz_status requires a 'camera' argument (camera short name)"
         )
+    # BI answers an unknown name with a normal-looking status.
+    camera = known_camera(client.call("camlist"), camera, group_ok=False)
     # Per BI manual § *ptz*: omit `button` to query state; any button value
     # triggers an actual PTZ operation. We never send `button` from this tool.
     raw = client.call("ptz", camera=camera)

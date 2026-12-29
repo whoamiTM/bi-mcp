@@ -291,11 +291,10 @@ def _tool_trigger_camera(client: BiClients, args: dict) -> Any:
         )
     _find_camera(client.admin_call("camlist"), camera, "bi_trigger_camera")
     payload: dict[str, Any] = {"camera": camera}
-    # Per BI manual § *trigger*: `memo` and `jpeg` are optional pass-through
-    # fields that set the alert's database memo / use a supplied JPEG.
-    for k in ("memo", "jpeg"):
-        if k in args:
-            payload[k] = args[k]
+    # Don't add the manual's `jpeg`: Blue Iris opens that path itself, so a network
+    # path would make it send its Windows login to another computer.
+    if "memo" in args:
+        payload["memo"] = args["memo"]
     raw = _send_once(
         "bi_trigger_camera",
         "Look for the alert with bi_list_alerts before triggering again.",
@@ -2059,10 +2058,6 @@ def register() -> None:
                     "type": "string",
                     "description": "Optional memo text stored on the resulting alert.",
                 },
-                "jpeg": {
-                    "type": "string",
-                    "description": "Optional fully-qualified path to a JPEG to use for the alert.",
-                },
             },
             "required": ["camera"],
             "additionalProperties": False,
@@ -2319,7 +2314,7 @@ def register() -> None:
         },
         annotations={
             "readOnlyHint": False,
-            "destructiveHint": False,
+            "destructiveHint": True,
             "idempotentHint": True,
             "title": "Update BI record memo/flags",
         },

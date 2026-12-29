@@ -12,7 +12,7 @@ from ..errors import BiAdminRequired, BiBadRequest
 from ..utils.logging import log_tool_usage
 from ..utils.time import known_camera, parse_since, refuse_empty, refuse_future
 from .registry import register_tool
-from .tools_status import COMMON_SCHEMA
+from .tools_status import COMMON_SCHEMA, OUTSIDE_TEXT
 
 
 def _apply_filters(
@@ -177,7 +177,7 @@ def register() -> None:
             "startup (or last log clear), and `date` is when BI **last summed** "
             "the entry, not necessarily the most recent occurrence. To tell "
             "whether a message is actively firing now, re-query with a tight "
-            "since=-5m window."
+            "since=-5m window." + OUTSIDE_TEXT
         ),
         schema={
             "type": "object",
