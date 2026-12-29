@@ -1279,6 +1279,13 @@ _OP_KEYS: frozenset[str] = frozenset({
     "profile", "lock", "reset", "reboot",
 })
 
+# Seen live on 5.9.9.71 (2026-12-29): a held profile (lock=1) survives
+# disable/enable; after lock=false (reads back 2) the same cycle clears it.
+_CLEAR_OVERRIDE = (
+    "first send the profile you want with lock=false (it reads back lock=2), "
+    "then enable=false, then enable=true"
+)
+
 # Ops verified via re-reading `camconfig` (BI's authoritative config snapshot).
 # These fields are present in the camconfig reply AND propagate synchronously.
 _VERIFY_VIA_CAMCONFIG: frozenset[str] = frozenset({
@@ -1450,8 +1457,7 @@ def _pick_op(args: dict) -> tuple[str, dict[str, Any]]:
             raise BiBadRequest(
                 f"'profile' must be in -1..7 (got {profile_int}). NOTE: "
                 "profile=-1 is silently coerced to the current global profile "
-                "on an enabled camera; the only reliable way to clear an "
-                "override is via enable=false."
+                f"on an enabled camera. To clear an override, {_CLEAR_OVERRIDE}."
             )
         payload["profile"] = profile_int
         if has_lock:
@@ -1791,6 +1797,11 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
     if op_name == "enable":
         extras["previous_profile"] = pre_override["profile"]
         extras["previous_lock"] = pre_override["lock"]
+        if pre_override["lock"] == 1:
+            extras["hold_warning"] = (
+                "This camera's profile is on hold (lock=1). Disabling and enabling "
+                f"doesn't clear it: the held profile comes back. To clear it, {_CLEAR_OVERRIDE}."
+            )
         previous_text = (
             f"enabled={previous}, profile={pre_override['profile']}, lock={pre_override['lock']}"
         )
@@ -1826,8 +1837,7 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
                             f"post-read shows profile={got_profile!r} (likely the "
                             "current global). On an enabled camera, BI silently "
                             "coerces profile=-1 to the global profile. To clear "
-                            "the per-camera override, call enable=false (which "
-                            "auto-resets profile to -1) then enable=true."
+                            f"the per-camera override, {_CLEAR_OVERRIDE}."
                         )
                     else:
                         verify_mismatch = (
@@ -1841,9 +1851,8 @@ def _tool_set_camera(client: BiClients, args: dict) -> Any:
                     # raising (which dropped `previous`).
                     verify_mismatch = (
                         "sent lock=False but post-read shows lock=2 (BI "
-                        "sticky-lock quirk). To fully clear the override, "
-                        "call enable=false (resets profile=-1, lock=0), "
-                        "then enable=true."
+                        "sticky-lock quirk). The hold is off; to fully clear "
+                        "the override, call enable=false, then enable=true."
                     )
                 elif want_lock is not None and got_lock != int(want_lock):
                     verify_mismatch = (
@@ -2330,7 +2339,7 @@ def register() -> None:
             "op via either camconfig (enable/audio/output/profile_lock/pause) "
             "or camlist (hide/manrec) or stream-transition sampling "
             "(reset/reboot). `enable` also returns previous_profile and "
-            "previous_lock, because Blue Iris resets the camera's own profile. "
+            "previous_lock, and a hold_warning if the camera's profile is on hold. "
             "The name must be exactly one camera, not a shared name or a group. "
             + _WRITE_CONTRACT
             + "**Footguns**: (1) BI silently accepts unknown camconfig fields "
@@ -2339,9 +2348,8 @@ def register() -> None:
             "value; verify uses a separate camconfig read. (3) `pause` "
             "codes 1..10 are ADDITIVE — same code twice extends, doesn't "
             "replace; use pause=0 to cancel. (4) `profile=-1` on an enabled "
-            "camera is silently coerced to the current global; the only "
-            "reliable way to clear a per-camera override is `enable=false` "
-            "(which auto-resets profile to -1). (5) `reboot` verify samples "
+            "camera is silently coerced to the current global; to clear a "
+            f"per-camera override, {_CLEAR_OVERRIDE}. (5) `reboot` verify samples "
             "only ~10s; full settle takes ~75s — poll bi_list_cameras manually. "
             "Cameras can't be renamed here: use the BI UI. "
             "REVERT changes before turn end unless the user asked for "
@@ -2361,7 +2369,7 @@ def register() -> None:
                 },
                 "enable": {
                     "type": "boolean",
-                    "description": "Enable/disable the camera entirely. Disable auto-resets per-camera profile to -1.",
+                    "description": "Enable/disable the camera entirely. A disabled camera reads profile -1, but a held profile comes back when it is enabled.",
                 },
                 "audio": {
                     "type": "boolean",
@@ -2393,8 +2401,8 @@ def register() -> None:
                         "Per-camera profile override (-1..7). Different from global "
                         "bi_set_profile. Pair with optional `lock` to hold the "
                         "override across schedule changes. profile=-1 is silently "
-                        "coerced to the current global on an enabled camera; clear "
-                        "the override via enable=false instead."
+                        "coerced to the current global on an enabled camera; see "
+                        "footgun 4 for clearing an override."
                     ),
                 },
                 "lock": {
