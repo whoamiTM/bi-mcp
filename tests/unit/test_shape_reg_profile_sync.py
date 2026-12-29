@@ -22,7 +22,7 @@ from __future__ import annotations
 import pytest
 
 from bi_mcp.reg import parse_reg
-from tests.conftest import requires_fixture
+from tests.conftest import available_reg_shorts, requires_fixture, requires_reg_hives
 
 from bi_mcp.shapers import (
     _PROFILE_SYNC_PAGES,
@@ -66,12 +66,17 @@ _CLASSIFIER_CASES: list[tuple[str, dict, bool]] = [
 
     # --- negatives: sync != 1 ---
     ("Alerts\\2",   {"sync": 0, "camsync": ""},                   False),
-    ("AI\\3",       {"sync": 0, "camsync": "SecCam_1"},           False),  # cross-camera
+    ("AI\\3",       {"sync": 0, "camsync": "SecCam_1"},           False),  # own settings
     ("Motion\\1",   {"sync": 0, "camsync": ""},                   False),
 
-    # --- negatives: camsync non-empty (cross-camera sync, not passthrough) ---
-    ("Alerts\\3",   {"sync": 1, "camsync": "SecCam_1"},           False),
-    ("AI\\2",       {"sync": 1, "camsync": "OtherCam"},           False),
+    # --- positives: a leftover camsync. Only profile 1 can copy a camera, so on
+    # any other profile the name does nothing (manual § Configuration
+    # Synchronization) ---
+    ("Alerts\\3",   {"sync": 1, "camsync": "SecCam_1"},           True),
+    ("AI\\2",       {"sync": 1, "camsync": "OtherCam"},           True),
+    ("Motion\\2",   {"sync": 1, "camsync": "SecCam_1"},           True),
+    ("Alerts\\1",   {"sync": 1, "camsync": "SecCam_1"},           False),  # profile 1: copies a camera
+    ("Motion",      {"sync": 1, "camsync": "SecCam_1"},           False),  # profile 1
 
     # --- negatives: profile 1 (sync target, not source) ---
     ("Alerts\\1",   {"sync": 1, "camsync": ""},                   False),
@@ -98,8 +103,8 @@ _CLASSIFIER_CASES: list[tuple[str, dict, bool]] = [
 @pytest.mark.parametrize("key, val, expected", _CLASSIFIER_CASES)
 def test_classifier_table(key: str, val, expected: bool) -> None:
     """_is_profile_sync_passthrough returns True iff the row meets all
-    five encoding rules (page in set, tail is digit, N meets per-page
-    minimum, sync==1, camsync==\"\"). One row per case so failures point
+    four encoding rules (page in set, tail is digit, N meets per-page
+    minimum, sync==1). One row per case so failures point
     at the exact rule violated."""
     assert _is_profile_sync_passthrough(key, val) is expected, (
         f"classifier mismatch for {key!r} → {val!r}"
@@ -203,40 +208,31 @@ def test_passthrough_marker_absent_when_sync_zero() -> None:
     """A profile-N subkey with sync=0 is NOT a passthrough — no marker."""
     out = _shaped("clone_seccam_10")
     data = out["data"]
-    # clone_seccam_10 has Alerts\3 with sync=0, camsync='SecCam_1' (cross-camera, not passthrough)
+    # clone_seccam_10 has Alerts\3 with sync=0, camsync='SecCam_1' (own settings)
     entry = data.get("Alerts\\3")
     if entry is None:
         pytest.skip("Fixture no longer has Alerts\\3 — un-skip after re-export")
     assert entry.get("sync") == 0, "Fixture changed — Alerts\\3 should be sync=0"
     assert "_synced_with" not in entry, (
-        f"Alerts\\3 has sync=0 (cross-camera link), must NOT be marked as profile-1 passthrough"
+        f"Alerts\\3 has sync=0 (its own settings), must NOT be marked as profile-1 passthrough"
     )
 
 
-def test_passthrough_marker_absent_when_camsync_nonblank() -> None:
-    """sync=1 but camsync='<other_cam>' = cross-camera sync, not profile-1 passthrough.
-
-    (None of our current fixtures exhibit this — sync=1 always pairs with
-    blank camsync in clone_seccam_10 — so this test is forward-looking
-    against the encoding rule. Add a fixture or skip cleanly if absent.)
-    """
-    out = _shaped("clone_seccam_10")
-    data = out["data"]
-    found_cross_camera = False
-    for key, entry in data.items():
-        parts = key.split("\\")
-        if len(parts) != 2:
-            continue
-        page, tail = parts
-        if page not in _PROFILE_SYNC_PAGES or not tail.isdigit() or int(tail) < 2:
-            continue
-        if entry.get("sync") == 1 and entry.get("camsync", "") not in ("", None):
-            found_cross_camera = True
-            assert "_synced_with" not in entry, (
-                f"{key} has cross-camera sync ({entry['camsync']!r}), must NOT be marked passthrough"
-            )
-    if not found_cross_camera:
-        pytest.skip("No cross-camera sync profile-N row in fixture — encoding rule untested for that case")
+def test_every_copied_profile_in_the_exports_is_marked() -> None:
+    """The live profile was the one missed: it had an old camera name in camsync."""
+    requires_reg_hives()
+    leftover = 0
+    for short in available_reg_shorts():
+        for key, entry in _shaped(short)["data"].items():
+            page, _, tail = key.partition("\\")
+            if page not in _PROFILE_SYNC_PAGES or not tail.isdigit():
+                continue
+            other_profile = int(tail) >= (1 if page == "Motion" else 2)
+            copied = other_profile and entry.get("sync") == 1
+            assert (entry.get("_synced_with") == "profile_1") is copied, (short, key)
+            leftover += copied and bool(entry.get("camsync"))
+    if not leftover:
+        pytest.skip("No export has a copied profile with a leftover camsync")
 
 
 def test_profile_1_never_annotated() -> None:

@@ -778,7 +778,7 @@ def shape_camera_set_result(
 
 # Per-profile pages where BI exposes the "Sync this profile with profile 1"
 # checkbox at the top of the tab. When that box is checked, BI either omits
-# the `<Page>\<N>` subkey entirely OR writes it with `sync: 1, camsync: ""`
+# the `<Page>\<N>` subkey entirely OR writes it with `sync: 1`
 # — in both cases the live config for profile N is whatever `<Page>\1` (or
 # `<Page>` with no number, for Motion's off-by-one quirk) contains.
 #
@@ -787,6 +787,8 @@ def shape_camera_set_result(
 #
 # Cross-camera sync (a different mechanism) lives on profile 1 with
 # `camsync: "<other_cam>"`; that is NOT a passthrough and is not flagged.
+# Any other profile can only copy profile 1 (manual § Configuration
+# Synchronization), so a camera name left in its `camsync` means nothing.
 #
 # Motion uses an off-by-one numbering quirk ("legacy reasons", per
 # reg.py docstring): `Motion` (no number) is profile 1, `Motion\1` is
@@ -802,8 +804,7 @@ _PROFILE_SYNC_MIN_N: dict[str, int] = {
 
 def _is_profile_sync_passthrough(key: str, val: Any) -> bool:
     """Return True iff `<key, val>` represents a sync-with-profile-1
-    passthrough (profile >= 2 under a per-profile page, with `sync == 1`
-    and empty `camsync`).
+    passthrough (profile >= 2 under a per-profile page, with `sync == 1`).
 
     See `_annotate_profile_sync_passthroughs` for the encoding context.
     """
@@ -819,7 +820,7 @@ def _is_profile_sync_passthrough(key: str, val: Any) -> bool:
         return False
     if int(tail) < _PROFILE_SYNC_MIN_N.get(page, 2):
         return False
-    return val.get("sync") == 1 and val.get("camsync", "") == ""
+    return val.get("sync") == 1
 
 
 def _annotate_profile_sync_passthroughs(parsed: dict[str, Any]) -> dict[str, Any]:
@@ -828,7 +829,7 @@ def _annotate_profile_sync_passthroughs(parsed: dict[str, Any]) -> dict[str, Any
     values are reused by reference — the input dict and its inner dicts
     are NOT mutated, so callers can safely reuse `parsed` afterward.
 
-    A passthrough is identified by `sync == 1` AND empty `camsync` on a
+    A passthrough is identified by `sync == 1` on a
     profile-N subkey for N >= 2 (where Motion's off-by-one quirk means
     N >= 1 under the `Motion` page). The real config for these profiles
     lives in `<Page>\\1` (or in `Motion` with no number, for the Motion
