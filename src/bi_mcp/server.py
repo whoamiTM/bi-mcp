@@ -499,10 +499,12 @@ def _result_to_content(result: Any) -> list[Any]:
     Default: one JSON TextContent block. If the result is a dict carrying the
     `_mcp_image` marker, emit an ImageContent block (so the image renders in
     image-aware clients) followed by a TextContent block of the other fields.
+    `image_base64` is left out of the text: it is the same picture again, and too
+    long for clients that cap a reply.
     """
     if isinstance(result, dict) and _MCP_IMAGE_KEY in result:
         img = result[_MCP_IMAGE_KEY]
-        meta = {k: v for k, v in result.items() if k != _MCP_IMAGE_KEY}
+        meta = {k: v for k, v in result.items() if k not in (_MCP_IMAGE_KEY, "image_base64")}
         return [
             ImageContent(type="image", data=img["data"], mimeType=img["mimeType"]),
             TextContent(type="text", text=json.dumps(meta, indent=2, default=str)),

@@ -141,7 +141,7 @@ def register() -> None:
             "bi_get_camera_snapshot). Pass 'camera' (short name) and optional "
             "'at' (the alert time: ISO-8601 with a time zone, unix epoch int, or relative like "
             "'-2h'); omit 'at' for the most recent alert. Returns the most-recent "
-            "alert at-or-before 'at' as base64, plus its record/time/memo so you "
+            "alert image at-or-before 'at', plus its record/time/memo so you "
             "can confirm which alert came back. Optional 'markup' (bool) requests "
             "the AI-overlay variant (manual's v=2). Internally resolves via "
             "alertlist + the /alerts/@record endpoint. Use a specific camera, "

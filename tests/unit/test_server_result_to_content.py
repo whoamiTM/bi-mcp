@@ -47,8 +47,10 @@ def test_image_marker_splits_into_image_plus_metadata_text() -> None:
 
     assert isinstance(text, TextContent)
     meta = json.loads(text.text)
-    # Metadata block carries everything EXCEPT the marker key.
-    assert "_mcp_image" not in meta
+    # The picture is in the image block only: as text, one snapshot was over the
+    # client's output limit, which cut the reply off.
+    assert "QUJD" not in text.text
+    assert set(meta) == {"camera", "alert_record", "memo"}
     assert meta["camera"] == "SecCam_4"
     assert meta["alert_record"] == "@123"
     assert meta["memo"] == "person"
