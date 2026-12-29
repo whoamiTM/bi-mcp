@@ -3,6 +3,7 @@ caller while something was missing, ignored or wrong."""
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import re
 import sys
@@ -61,11 +62,103 @@ def test_every_tool_refuses_unknown_arguments(every_tool):
     assert loose == []
 
 
-def test_cli_refuses_unknown_arguments():
-    schema = {"properties": {"camera": {"type": "string"}}, "additionalProperties": False}
-    assert cli._parse_kv_args(["camera=a"], schema) == {"camera": "a"}
-    with pytest.raises(BiBadRequest, match="'since'"):
-        cli._parse_kv_args(["camera=a", "since=-1h"], schema)
+@pytest.mark.parametrize(
+    ("argv", "says"),
+    [
+        (["--camera=a", "--since=-1h"], "'since' was unexpected"),
+        (["--camera=a", "--search"], "True is not of type 'string'"),
+        (["--camera=a", "--raw=no"], "'no' is not of type 'boolean'"),
+    ],
+)
+def test_cli_checks_arguments_like_the_server(every_tool, monkeypatch, capsys, argv, says):
+    client = MagicMock()
+    pkg = importlib.import_module("bi_mcp.tools")
+    monkeypatch.setitem(pkg.TOOLS, "bi_list_alerts", every_tool.TOOLS["bi_list_alerts"])
+    monkeypatch.setitem(pkg.TOOL_SCHEMAS, "bi_list_alerts", every_tool.TOOL_SCHEMAS["bi_list_alerts"])
+    monkeypatch.setattr(cli, "from_env", lambda: client)
+    monkeypatch.setattr(cli, "load_dotenv", lambda: None)  # the real one has credentials
+    monkeypatch.setattr(cli, "setup_logging", lambda: None)
+    assert cli.cli_main(["bi_list_alerts", *argv]) == 1
+    assert says in capsys.readouterr().err
+    client.call.assert_not_called()
+
+
+_LEVELS = {"properties": {"levels": {"type": "array", "items": {"type": "integer"}}}}
+
+
+def test_cli_still_takes_a_list():
+    assert cli._parse_kv_args(["--levels=[1,2]"], _LEVELS) == {"levels": [1, 2]}
+
+
+
+
+# --- filters that can't match, or that were dropped ---------------------------
+
+
+_LISTS = [tools_alerts._tool_list_alerts, tools_clips._tool_list_clips]
+
+
+@pytest.mark.parametrize("tool", _LISTS)
+def test_misspelled_view_is_refused(tool):
+    """Blue Iris answers an unknown view with nothing, which reads as "no alerts"."""
+    client = MagicMock()
+    client.call.return_value = []
+    with pytest.raises(BiBadRequest, match="'persn'.*people"):
+        tool(client, {"camera": "a", "view": "persn"})
+    client.call.assert_not_called()
+    for ok in ("people", "Cancelled", "zoneh", "aux7"):
+        tool(client, {"camera": "a", "view": ok})
+        assert client.call.call_args.kwargs["view"] == ok
+
+
+@pytest.mark.parametrize("tool", [*_LISTS, tools_timeline._tool_get_timeline])
+def test_window_that_matches_nothing_is_refused(tool):
+    client = MagicMock()
+    client.call.return_value = []
+    with pytest.raises(BiBadRequest, match="after enddate"):
+        tool(client, {"camera": "a", "startdate": "-1h", "enddate": "-2h"})
+    with pytest.raises(BiBadRequest, match="in the future"):
+        tool(client, {"camera": "a", "startdate": int(time.time()) + 86400})
+    client.call.assert_not_called()
+    tool(client, {"camera": "a", "startdate": int(time.time()) + 5})  # clocks differ
+
+
+def test_log_since_in_the_future_is_refused():
+    with pytest.raises(BiBadRequest, match="in the future"):
+        tools_log._tool_list_log(MagicMock(), {"since": int(time.time()) + 86400})
+
+
+@pytest.mark.parametrize("value", ["1926-12-28T12:00:00Z", "-99999d"])
+def test_every_kind_of_time_is_range_checked(value):
+    with pytest.raises(ValueError, match="epoch"):
+        parse_since(value)
+
+
+@pytest.mark.parametrize("arg", ["camera", "obj", "match", "regex"])
+def test_empty_log_filter_is_refused(arg):
+    with pytest.raises(BiBadRequest, match=f"'{arg}' is empty"):
+        tools_log._tool_list_log(MagicMock(), {arg: ""})
+
+
+@pytest.mark.parametrize("tool", _LISTS)
+def test_empty_search_is_refused(tool):
+    with pytest.raises(BiBadRequest, match="'search' is empty"):
+        tool(MagicMock(), {"camera": "a", "search": ""})
+
+
+def test_raw_log_is_filtered():
+    client = MagicMock()
+    mine = {"obj": "a", "level": 2, "msg": "Signal lost", "date": 1}
+    client.admin_call.return_value = [mine, {**mine, "obj": "b"}, {**mine, "level": 0}, {**mine, "msg": "x"}]
+    args = {"camera": "a", "levels": [2], "match": "signal", "raw": True}
+    assert tools_log._tool_list_log(client, args) == [mine]
+
+
+def test_raw_action_set_keeps_to_the_hook(monkeypatch):
+    parsed = {"Alerts\\OnTrigger": {}, "Alerts\\OnTrigger\\0": {}, "Alerts\\OnReset": {}, "Alerts\\1": {}}
+    monkeypatch.setattr(tools_actionset.reg_mod, "parse_reg", lambda *a, **k: (parsed, 0.0))
+    out = tools_actionset._tool_get_actionset(None, {"camera": "a", "hook": "on_reset", "raw": True})
+    assert set(out["data"]) == {"Alerts\\OnReset", "Alerts\\1"}
 
 
 # --- truncated lists --------------------------------------------------------
@@ -86,6 +179,28 @@ def test_cut_list_says_so(tool, noun):
     }
     assert len(tool(client, {"camera": "a", "limit": 120})) == 120
     assert len(tool(client, {"camera": "a", "limit": 5, "raw": True})) == 5
+
+
+def test_cut_camera_list_says_so():
+    client = MagicMock()
+    client.call.return_value = [{"optionValue": f"c{i}"} for i in range(12)]
+    out = tools_cameras._tool_list_cameras(client, {"limit": 5})
+    assert out[5:] == [
+        {
+            "truncated": "Showing the first 5 of 12 cameras Blue Iris returned. "
+            "Raise 'limit' to see the rest."
+        }
+    ]
+    assert len(tools_cameras._tool_list_cameras(client, {})) == 12
+
+
+def test_no_clips_is_an_empty_list():
+    """With nothing to list, Blue Iris answers cliplist with no data at all."""
+    client = MagicMock()
+    client.call.return_value = {"result": "success"}
+    assert tools_clips._tool_list_clips(client, {"camera": "a"}) == []
+    client.call.return_value = {"result": "success", "odd": 1}
+    assert tools_clips._tool_list_clips(client, {"camera": "a"}) == [{"raw": {"result": "success", "odd": 1}}]
 
 
 # --- times ------------------------------------------------------------------
@@ -149,8 +264,35 @@ def test_reg_credentials_are_redacted():
     got = reg._walk(_Key("WebCam", {**secrets, **plain}))["WebCam"]
     assert {k: got[k] for k in secrets} == dict.fromkeys(secrets, reg.REDACTED)
     assert {k: got[k] for k in plain} == plain
+    assert "raw=true" in reg.REDACTED
     # Empty stays empty: "not set" is worth knowing and gives nothing away.
     assert reg._walk(_Key("WebCam", {"flashkey": ""})) == {"WebCam": {"flashkey": ""}}
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        ("api.telegram.org/bot123456:AAE-x_9/sendMessage?chat_id=5", "api.telegram.org/bot***/sendMessage?chat_id=5"),
+        ("http://bob:hunter2@10.0.0.9/x", "http://***@10.0.0.9/x"),
+        ("ntfy/x?auth=abc&q=1", "ntfy/x?auth=***&q=1"),
+        ("api/x?access_token=abc&apikey=d&q=1", "api/x?access_token=***&apikey=***&q=1"),
+        ('{"token": "abc", "user":"u", "message":"&NAME"}', '{"token": "***", "user":"u", "message":"&NAME"}'),
+        ("token=abc", "token=***"),
+        ("hooks.slack.com/services/T0/B0/xyz", "hooks.slack.com/services/***"),
+        ("discord.com/api/webhooks/12/tok", "discord.com/api/webhooks/***"),
+        ("ha:8123/api/webhook/motion-abc?x=1", "ha:8123/api/webhook/***?x=1"),
+        ("ai/SecCam_3/motion", "ai/SecCam_3/motion"),
+        ("person,car:80", "person,car:80"),
+        ('{"trigger":"&TYPE","memo":"&MEMO"}', '{"trigger":"&TYPE","memo":"&MEMO"}'),
+        ("rtsp://10.0.0.9:554/live?channel=1", "rtsp://10.0.0.9:554/live?channel=1"),
+    ],
+)
+def test_secrets_inside_text_are_masked(value, shown):
+    assert reg._walk(_Key("K", {"web_path": value})) == {"K": {"web_path": shown}}
+
+
+def test_web_headers_are_hidden():
+    assert reg._walk(_Key("K", {"web_headers": "Authorization: Bearer S"})) == {"K": {"web_headers": reg.REDACTED}}
 
 
 # --- bi_audit_actions with nothing to audit ----------------------------------
@@ -171,10 +313,15 @@ def test_audit_with_no_exports_is_an_error(tmp_path, monkeypatch, make):
     )
 
 
+def test_audit_of_an_empty_list_is_an_error():
+    with pytest.raises(BiBadRequest, match="'cameras' is empty"):
+        tools_audit_actions._tool_audit_actions(MagicMock(), {"cameras": []})
+
+
 # --- bi_explain_alert_chain ---------------------------------------------------
 
 
-def _explain(monkeypatch, *, header, log):
+def _explain(monkeypatch, *, header, log, **args):
     ts = int(time.time()) - 1800
     client = MagicMock()
     client.call.return_value = {
@@ -185,7 +332,7 @@ def _explain(monkeypatch, *, header, log):
     if header is not None:
         parsed["Alerts\\OnTrigger"] = header
     monkeypatch.setattr(tools_explain_alert.reg_mod, "parse_reg", lambda *a, **k: (parsed, 0.0))
-    return tools_explain_alert._tool_explain_alert_chain(client, {"camera": "a", "path": "@1.bvr"})
+    return tools_explain_alert._tool_explain_alert_chain(client, {"camera": "a", "path": "@1.bvr", **args})
 
 
 _MQTT = "MQTT: Publish OK to x"
@@ -205,8 +352,34 @@ def test_action_summed_into_a_later_log_line_is_reported(monkeypatch):
         ],
     )["log_cross_reference"]
     assert out["observed_actions"] == []
-    later = out["repeated_actions_dated_later"]
+    later = out["repeated_lines_dated_later"]
     assert [(e["epoch_offset_from_alert_sec"], e["count"], e["msg"]) for e in later] == [(900, 7, _MQTT)]
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ({"date": 60}, True),
+        ({"date": 901, "count": "9"}, None),
+        ({"date": 901, "count": "1"}, False),
+        ({"date": 901, "count": "9", "obj": "b"}, False),
+    ],
+)
+def test_retrigger_summed_into_a_later_line_is_unknown(monkeypatch, line, expected):
+    log = [{"obj": "a", "level": 3, "msg": "Retriggered: Motion_A", **line}]
+    out = _explain(monkeypatch, header={"enabled": 1}, log=log)["log_cross_reference"]
+    assert out["retrigger_in_window"] is expected
+
+
+def test_raw_explanation_keeps_the_later_lines(monkeypatch):
+    log = [
+        {"date": 2, "obj": "a", "msg": "now"},
+        {"date": 900, "count": "7", "obj": "a", "msg": _MQTT},
+        {"date": 900, "count": "7", "obj": "b", "msg": _MQTT},
+    ]
+    out = _explain(monkeypatch, header={"enabled": 1}, log=log, raw=True)
+    assert [e["msg"] for e in out["log_raw_window"]] == ["now"]
+    assert [(e["obj"], e["msg"]) for e in out["log_raw_repeated_later"]] == [("a", _MQTT)]
 
 
 def test_action_inside_the_window_is_still_observed(monkeypatch):
@@ -216,7 +389,7 @@ def test_action_inside_the_window_is_still_observed(monkeypatch):
         log=[{"date": 2, "count": "7", "obj": "a", "level": 0, "msg": _MQTT}],
     )["log_cross_reference"]
     assert [e["msg"] for e in out["observed_actions"]] == [_MQTT]
-    assert out["repeated_actions_dated_later"] == []
+    assert out["repeated_lines_dated_later"] == []
 
 
 @pytest.mark.parametrize(
@@ -273,7 +446,12 @@ def test_uvx_commands_name_the_package():
 
 @pytest.mark.parametrize(
     ("reply", "code"),
-    [({"ok": True, "verified": True}, 0), ({"ok": True, "verified": False}, 1), ({"ok": False}, 1)],
+    [
+        ({"ok": True, "op": "audio"}, 0),  # a clean write carries no `verified`
+        ({"ok": True, "verified": False}, 1),
+        ({"ok": False, "verified": True}, 1),
+        ({}, 1),
+    ],
 )
 def test_concurrent_smoke_script_checks_the_verdict(monkeypatch, reply, code):
     path = ROOT / "scripts" / "smoke_concurrent_set_camera.py"

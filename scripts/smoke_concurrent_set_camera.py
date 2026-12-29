@@ -37,7 +37,8 @@ def fire(client, args, label, results):
     try:
         r = TOOLS["bi_set_camera"](client, args)
         # The tool returns a failed or unverified write; it doesn't raise.
-        landed = r.get("ok") is True and r.get("verified") is True
+        # A clean audio write carries no `verified`; a doubtful one says False.
+        landed = r.get("ok") is True and r.get("verified") is not False
         results[label] = ("ok" if landed else "unverified", time.monotonic() - t0, r)
     except Exception as e:
         results[label] = ("err", time.monotonic() - t0, f"{type(e).__name__}: {e}")

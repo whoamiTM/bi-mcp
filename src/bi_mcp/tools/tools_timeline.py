@@ -9,7 +9,7 @@ from .. import shapers
 from ..client import BiClients
 from ..errors import BiBadRequest
 from ..utils.logging import log_tool_usage
-from ..utils.time import parse_since
+from ..utils.time import date_window
 from .registry import register_tool
 from .tools_status import COMMON_SCHEMA
 
@@ -22,12 +22,7 @@ def _tool_get_timeline(client: BiClients, args: dict) -> Any:
     for k in ("camera", "msecpp"):
         if k in args:
             payload[k] = args[k]
-    for k in ("startdate", "enddate"):
-        if k in args and args[k] is not None:
-            try:
-                payload[k] = parse_since(args[k], arg_name=k)
-            except ValueError as e:
-                raise BiBadRequest(str(e)) from e
+    payload.update(date_window(args))
     # BI's timeline cmd defaults a missing enddate to epoch 0, which inverts the
     # window — a lone startdate ("activity since T") returns nothing. A missing
     # startdate is fine (BI treats it as "from the beginning"). So: backfill a

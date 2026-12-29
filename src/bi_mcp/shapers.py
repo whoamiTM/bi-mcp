@@ -266,7 +266,12 @@ def shape_alerts(raw: Any, limit: int = 50) -> list[dict[str, Any]]:
     return out[: max(0, int(limit))]
 
 
-def note_truncation(shown: list[Any], raw: Any, noun: str) -> list[Any]:
+def note_truncation(
+    shown: list[Any],
+    raw: Any,
+    noun: str,
+    advice: str = "Raise 'limit' or narrow the dates to see the rest.",
+) -> list[Any]:
     """Append a last entry saying the list was cut, so a cut list can't pass for
     the whole. Unchanged when everything is shown."""
     total = len(raw) if isinstance(raw, list) else 0
@@ -276,7 +281,7 @@ def note_truncation(shown: list[Any], raw: Any, noun: str) -> list[Any]:
         *shown,
         {
             "truncated": f"Showing the first {len(shown)} of {total} {noun} Blue Iris returned. "
-            "Raise 'limit' or narrow the dates to see the rest."
+            + advice
         },
     ]
 
@@ -442,8 +447,11 @@ def shape_cliplist(raw: Any, limit: int = 50) -> list[dict[str, Any]]:
     (ms inside parent clip — NOT a timestamp), ``clip`` (record id), ``date``
     (UTC seconds), ``color``, ``flags`` (int bitmask: 2=flagged, 4=protected,
     64=archive, 512=export), ``res`` (resolution string), etc. We ISO-ify the
-    ``date`` and ``utc`` epochs but leave ``offset`` numeric.
+    ``date`` and ``utc`` epochs but leave ``offset`` numeric. With nothing to
+    list, BI (5.9.9.71) answers a bare success with no data.
     """
+    if raw == {"result": "success"}:
+        return []
     if not isinstance(raw, list):
         return [{"raw": raw}]
     out: list[dict[str, Any]] = []

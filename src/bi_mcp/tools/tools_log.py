@@ -10,7 +10,7 @@ from .. import shapers
 from ..client import BiClients
 from ..errors import BiAdminRequired, BiBadRequest
 from ..utils.logging import log_tool_usage
-from ..utils.time import parse_since
+from ..utils.time import parse_since, refuse_empty, refuse_future
 from .registry import register_tool
 from .tools_status import COMMON_SCHEMA
 
@@ -49,9 +49,12 @@ def _tool_list_log(client: BiClients, args: dict) -> Any:
     if "match" in args and "regex" in args:
         raise ValueError("match and regex are mutually exclusive — pick one")
 
+    refuse_empty(args, "camera", "obj", "match", "regex")
+
     payload: dict[str, Any] = {}
     if "since" in args and args["since"] is not None:
         payload["aftertime"] = parse_since(args["since"])
+        refuse_future(payload["aftertime"], "since")
 
     obj_match: str | None = args.get("camera") or args.get("obj")
 
@@ -93,11 +96,14 @@ def _tool_list_log(client: BiClients, args: dict) -> Any:
 
     raw = client.admin_call("log", **payload)
     if args.get("raw"):
-        # An explicit limit still caps a raw list (entries stay verbatim;
-        # filters are not applied on the raw path).
-        if args.get("limit") is not None and isinstance(raw, list):
-            return raw[: max(0, limit)]
-        return raw
+        # Filters and an explicit limit still apply; the entries stay verbatim.
+        if not isinstance(raw, list):
+            return raw
+        raw = _apply_filters(
+            [e for e in raw if isinstance(e, dict)],
+            obj_match=obj_match, levels=levels, match=match, regex_pat=regex_pat,
+        )  # fmt: skip
+        return raw if args.get("limit") is None else raw[: max(0, limit)]
 
     shaped = shapers.shape_log(raw, limit=10_000_000)
     scanned = len(shaped)
@@ -149,8 +155,8 @@ def register() -> None:
             "  match   — case-insensitive substring on entry.msg\n"
             "  regex   — Python regex on entry.msg (IGNORECASE); xor with match\n"
             "  limit   — applied AFTER filtering (default 100)\n\n"
-            "Returns {entries, scanned, matched, warning?}. `raw=true` bypasses "
-            "the envelope and shaper. Admin required.\n\n"
+            "Returns {entries, scanned, matched, warning?}. `raw=true` returns the "
+            "matching entries as Blue Iris sent them. Admin required.\n\n"
             "BI aggregates repeated messages: `count` is cumulative since BI "
             "startup (or last log clear), and `date` is when BI **last summed** "
             "the entry, not necessarily the most recent occurrence. To tell "

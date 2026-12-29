@@ -42,6 +42,9 @@ def _tool_get_actionset(client: BiClients, args: dict) -> Any:
         )
     parsed, age_days = reg_mod.parse_reg(short, key_path="Alerts")
     if args.get("raw"):
+        for name, key in (("on_trigger", "Alerts\\OnTrigger"), ("on_reset", "Alerts\\OnReset")):
+            if hook not in (name, "both"):
+                parsed = {k: v for k, v in parsed.items() if not (k + "\\").startswith(key + "\\")}
         return {
             "camera": short,
             "mtime_age_days": age_days,

@@ -8,7 +8,7 @@ from .. import shapers
 from ..client import BiClients
 from ..errors import BiBadRequest
 from ..utils.logging import log_tool_usage
-from ..utils.time import parse_since
+from ..utils.time import date_window, list_filters
 from .registry import register_tool
 from .tools_status import COMMON_SCHEMA
 
@@ -27,15 +27,10 @@ def _tool_list_clips(client: BiClients, args: dict) -> Any:
     # `delete=true` deletes ALL items matched by the query — a destructive
     # mutation deliberately not forwarded. Same reasoning as
     # `bi_list_alerts` stripping `reset`.
-    for k in ("view", "search", "tiles"):
-        if k in args:
-            payload[k] = args[k]
-    for k in ("startdate", "enddate"):
-        if k in args and args[k] is not None:
-            try:
-                payload[k] = parse_since(args[k], arg_name=k)
-            except ValueError as e:
-                raise BiBadRequest(str(e)) from e
+    if "tiles" in args:
+        payload["tiles"] = args["tiles"]
+    payload.update(list_filters(args))
+    payload.update(date_window(args))
     # limit: null/absent = default; a non-integer is a caller error.
     limit_arg = args.get("limit")
     try:

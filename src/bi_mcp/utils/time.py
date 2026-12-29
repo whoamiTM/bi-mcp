@@ -1,4 +1,4 @@
-"""Shared time-parsing helpers for BI tools."""
+"""Shared argument checks for BI tools: times, date windows and list filters."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ import re
 import time
 from datetime import datetime
 from typing import Any
+
+from ..errors import BiBadRequest
 
 
 _REL_RE = re.compile(r"^-(\d+)([smhd])$")
@@ -45,7 +47,7 @@ def parse_since(value: Any, *, arg_name: str = "since") -> int:
     m = _REL_RE.match(s)
     if m:
         n, unit = int(m.group(1)), m.group(2)
-        return int(time.time()) - n * _REL_UNITS[unit]
+        return _epoch(int(time.time()) - n * _REL_UNITS[unit], arg_name)
     try:
         dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
     except ValueError as e:
@@ -58,4 +60,55 @@ def parse_since(value: Any, *, arg_name: str = "since") -> int:
             f"{arg_name}={value!r} has no time zone. Add the offset for the time you "
             "mean ('2026-05-23T14:00:00-04:00'), or 'Z' for UTC."
         )
-    return int(dt.timestamp())
+    return _epoch(dt.timestamp(), arg_name)
+
+
+def refuse_future(epoch: int, arg_name: str) -> None:
+    """Nothing is later than now, so the empty answer would read as "none".
+    Five minutes of slack: Blue Iris runs on another clock."""
+    if epoch > time.time() + 300:
+        raise BiBadRequest(f"{arg_name} is in the future, so nothing can match.")
+
+
+def date_window(args: dict[str, Any]) -> dict[str, int]:
+    """The ``startdate``/``enddate`` given, as epochs. Refuses a window that
+    can't match anything: Blue Iris answers it with an empty list."""
+    out: dict[str, int] = {}
+    for k in ("startdate", "enddate"):
+        if args.get(k) is not None:
+            try:
+                out[k] = parse_since(args[k], arg_name=k)
+            except ValueError as e:
+                raise BiBadRequest(str(e)) from e
+    if "startdate" in out:
+        refuse_future(out["startdate"], "startdate")
+        if out["startdate"] > out.get("enddate", out["startdate"]):
+            raise BiBadRequest("startdate is after enddate, so nothing can match.")
+    return out
+
+
+# Manual § alertlist and § cliplist, plus the extra ones UI3 sends. Blue Iris
+# ignores case.
+_VIEWS = (
+    "all", "new", "stored", "alerts", "aux1", "aux2", "aux3", "aux4", "aux5", "aux6", "aux7",
+    "flagged", "export", "archive", "people", "vehicles", "confirmed", "canceled", "cancelled",
+    "zonea", "zoneb", "zonec", "zoned", "zonee", "zonef", "zoneg", "zoneh",
+    "dio", "onvif", "audio", "external",
+)  # fmt: skip
+
+
+def refuse_empty(args: dict[str, Any], *names: str) -> None:
+    """An empty filter would match everything, as if it had not been given."""
+    for k in names:
+        if args.get(k) == "":
+            raise BiBadRequest(f"'{k}' is empty. Leave it out to not filter by it.")
+
+
+def list_filters(args: dict[str, Any]) -> dict[str, Any]:
+    """``view`` and ``search``, checked. Blue Iris answers a view it doesn't know
+    with an empty list."""
+    refuse_empty(args, "search")
+    view = args.get("view")
+    if view is not None and str(view).lower() not in _VIEWS:
+        raise BiBadRequest(f"There is no view {view!r}. Views: {', '.join(_VIEWS)}.")
+    return {k: args[k] for k in ("view", "search") if args.get(k) is not None}

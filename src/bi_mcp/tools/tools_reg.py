@@ -56,7 +56,8 @@ def register() -> None:
             "(PTZ\\Presets\\<n>\\noalerts), ONVIF event handlers (camevents\\<n>), "
             "and alert action definitions (Alerts\\OnTrigger). Optional 'key_path' "
             "limits the response to that subtree (e.g. 'AI\\\\3' for profile 3 "
-            "AI config). Returns staleness warning if the .reg file is >7 days old."
+            "AI config). Returns staleness warning if the .reg file is >7 days old. "
+            "Passwords, service keys and web headers are hidden, also with raw=true."
         ),
         schema={
             "type": "object",

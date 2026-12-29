@@ -17,7 +17,8 @@ The returned dict shape is::
 
 Empty subkeys / value-less subkeys are dropped. Binary values
 (``REG_BINARY``) are encoded as ``{"_type": "binary", "hex": ..., "len": ...}``.
-Passwords and service keys that are set come back as ``REDACTED``.
+Passwords, service keys and web-action headers that are set come back as
+``REDACTED``, and secrets of known forms inside other text are masked.
 """
 
 from __future__ import annotations
@@ -61,8 +62,29 @@ _MAX_HIVE_KEYS = 100_000
 
 # Values that are passwords or service keys: the camera login, broadcast stream
 # keys and the plate-reader key. Not plain `token`: those are ONVIF profile names.
-_SECRET_NAME_RE = re.compile(r"(?:pw|pwd|pass|password|passwd|secret|key|alpr_token)$", re.IGNORECASE)
-REDACTED = "(set, not shown)"
+_SECRET_NAME_RE = re.compile(r"(?:pw|pwd|pass|password|passwd|secret|key|alpr_token|headers)$", re.IGNORECASE)
+REDACTED = "(set, but bi-mcp hides it, also with raw=true: see it in Blue Iris)"
+# Secrets inside longer text, mostly a web action's URL or payload: a login in the
+# address, token-like fields, and webhook addresses, which are secrets themselves.
+_SECRET_FIELD = r"\w*(?:token|api[_-]?key|passw(?:or)?d|passwd|pwd|secret|auth|signature)"
+_SECRET_IN_TEXT = (
+    (re.compile(r"(?<=://)[^/\s@]+@"), "***@"),
+    (re.compile(rf"(?i)(\b{_SECRET_FIELD}\s*=\s*)[^&\s;,\"']+"), r"\1***"),
+    (re.compile(rf"(?i)([\"']{_SECRET_FIELD}[\"']\s*:\s*)([\"']).*?(?<!\\)\2"), r"\1\2***\2"),
+    (re.compile(r"\bbot\d+:[\w-]+"), "bot***"),
+    (re.compile(r"(?i)(\bwebhooks?/|hooks\.slack\.com/services/)[^?\s\"']+"), r"\1***"),
+)
+
+
+def _hide_secrets(name: str, value: Any) -> Any:
+    if not value or not isinstance(value, (str, bytes)):
+        return value
+    if _SECRET_NAME_RE.search(name):
+        return REDACTED
+    if isinstance(value, str):
+        for pat, mask in _SECRET_IN_TEXT:
+            value = pat.sub(mask, value)
+    return value
 
 
 def _serialize(v: Any) -> Any:
@@ -99,10 +121,7 @@ def _walk(
     vals: dict[str, Any] = {}
     for val in key.values():
         try:
-            value = val.value()
-            if isinstance(value, (str, bytes)) and value and _SECRET_NAME_RE.search(val.name()):
-                value = REDACTED
-            vals[val.name()] = _serialize(value)
+            vals[val.name()] = _serialize(_hide_secrets(val.name(), val.value()))
         except (UnicodeDecodeError, RegistryParse.RegistryStructureDoesNotExist):
             continue
     if vals:

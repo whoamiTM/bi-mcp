@@ -44,7 +44,9 @@ def _tool_list_cameras(client: BiClients, args: dict) -> Any:
     if args.get("raw"):
         return raw
     limit = args.get("limit")
-    return shapers.shape_camlist(raw, limit=limit)
+    return shapers.note_truncation(
+        shapers.shape_camlist(raw, limit=limit), raw, "cameras", "Raise 'limit' to see the rest."
+    )
 
 
 @log_tool_usage("bi_get_camera_config")

@@ -16,6 +16,7 @@ import re
 import sys
 from typing import Any
 
+import jsonschema
 from dotenv import load_dotenv
 
 from .client import from_env
@@ -38,13 +39,16 @@ def _parse_kv_args(argv: list[str], schema: dict[str, Any]) -> dict[str, Any]:
         k, has_value, v = tok.partition("=")
         if k in out:
             raise BiBadRequest(f"--{k} is given more than once.")
-        if k not in props and schema.get("additionalProperties") is False:
-            raise BiBadRequest(f"Unknown argument {k!r}. This tool takes: {', '.join(props)}.")
         if not has_value:
             out[k] = True
             continue
         if "string" in props.get(k, {}).get("type", ()):
             out[k] = v
+        elif props.get(k, {}).get("type") == "array":
+            try:
+                out[k] = json.loads(v)
+            except ValueError:
+                out[k] = v  # the schema check refuses it
         elif v.lower() in ("true", "false"):
             out[k] = v.lower() == "true"
         else:  # int() alone would also take "1_2" and " 3"
@@ -147,7 +151,12 @@ def cli_main(argv: list[str]) -> int:
         return 1
 
     try:
-        args = _parse_kv_args(argv[1:], TOOL_SCHEMAS.get(tool_name, {}))
+        schema = TOOL_SCHEMAS.get(tool_name, {})
+        args = _parse_kv_args(argv[1:], schema)
+        try:  # the same check the server makes
+            jsonschema.validate(instance=args, schema=schema)
+        except jsonschema.ValidationError as e:
+            raise BiBadRequest(f"Input validation error: {e.message}") from e
         client = from_env()
         result = TOOLS[tool_name](client, args)
         print(json.dumps(result, indent=2, default=str))

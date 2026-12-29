@@ -554,6 +554,8 @@ def _tool_audit_actions(client: BiClients, args: dict) -> Any:
             )
     elif not isinstance(cameras, list) or not all(isinstance(c, str) for c in cameras):
         raise BiBadRequest("bi_audit_actions 'cameras' must be a list of strings")
+    elif not cameras:
+        raise BiBadRequest("bi_audit_actions 'cameras' is empty. Leave it out to audit every export.")
 
     hook = args.get("hook", "both")
     if hook not in _VALID_HOOKS:
