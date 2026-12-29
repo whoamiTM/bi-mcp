@@ -689,7 +689,7 @@ def test_wait_that_can_still_cancel_the_rest_is_undetermined(setting):
     assert got["released"] is (None if setting else True)
 
 
-_COPIES_B = "its Alerts page copies b's: read that camera's action set"
+_COPIES_B = "its Alerts page copies b's: b's action set may be used instead, so check both"
 _OFF = "its on_trigger set is switched off"
 
 
@@ -770,10 +770,48 @@ def test_alert_image_of_a_group_is_refused():
     client.get_bytes.assert_not_called()
 
 
-@pytest.mark.parametrize(("new_trigger", "expected"), [(20, None), (60, True), (None, True)])
-def test_retrigger_of_a_later_trigger_is_not_this_alerts(monkeypatch, new_trigger, expected):
+@pytest.mark.parametrize(
+    ("trigger", "expected"),
+    [
+        (None, True),
+        ({"date": 20}, None),
+        ({"date": 60}, True),
+        ({"date": 60, "count": "3"}, None),
+        ({"date": 900, "count": "3"}, None),
+        ({"date": 900}, True),
+        ({"date": 900, "count": "3", "obj": "b"}, True),
+    ],
+)
+def test_retrigger_of_a_later_trigger_is_not_this_alerts(monkeypatch, trigger, expected):
+    """A trigger before the retrigger, also one summed into a later line, may own it."""
     log = [{"date": 40, "obj": "a", "level": 3, "msg": "Retriggered: Motion_A"}]
-    if new_trigger:
-        log.append({"date": new_trigger, "obj": "a", "level": 3, "msg": "Triggered: Motion_A"})
+    if trigger:
+        log.append({"obj": "a", "level": 3, "msg": "Triggered: Motion_A", **trigger})
     out = _explain(monkeypatch, header={"enabled": 1}, log=log)["log_cross_reference"]
     assert out["retrigger_in_window"] is expected
+
+
+def test_failed_call_hides_the_session_it_sent(monkeypatch):
+    from bi_mcp.client import BiClient
+
+    c = BiClient(host="h", port=1, user="u", password="p")
+    c.session = "TOK"
+    monkeypatch.setattr(c, "_post", lambda body: {"result": "fail", "data": {"reason": "bad camera TOK"}})
+    with pytest.raises(BiError) as e:
+        c.call("x")
+    assert str(e.value) == "Blue Iris cmd=x failed: bad camera (hidden)"
+
+
+def test_failed_retry_hides_the_new_session(monkeypatch):
+    from bi_mcp.client import BiClient
+    from bi_mcp.errors import BiAuthFailed
+
+    c = BiClient(host="h", port=1, user="u", password="p")
+    c.session = "OLD"
+    monkeypatch.setattr(c, "_relogin", lambda stale: "TOK")
+    monkeypatch.setattr(
+        c, "_post", lambda body: {"result": "fail", "data": {"reason": f"unauthorized {body['session']}"}}
+    )
+    with pytest.raises(BiAuthFailed) as e:
+        c.call("status")
+    assert str(e.value) == "Blue Iris cmd=status failed after re-login: unauthorized (hidden)"

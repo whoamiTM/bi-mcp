@@ -1753,7 +1753,7 @@ def shape_actionset(
     copied = _copied_camera(parsed.get("Alerts\\1"), camera_short)
     idle: list[str] = []
     if copied:
-        idle.append(f"its Alerts page copies {copied}'s: read that camera's action set")
+        idle.append(f"its Alerts page copies {copied}'s: {copied}'s action set may be used instead, so check both")
     if hook in ("on_trigger", "both"):
         block = collect("OnTrigger")
         if block is not None:

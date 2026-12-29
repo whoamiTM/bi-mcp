@@ -34,8 +34,8 @@ def test_threshold_on_semicolon_memo() -> None:
 
 
 def test_retrigger_before_alert_is_ignored() -> None:
-    before = [{"obj": "C", "msg": "Retriggered", "_epoch": 970}]
-    after = [{"obj": "C", "msg": "Retriggered", "_epoch": 1030}]
+    before = [{"obj": "C", "msg": "Retriggered", "date": 970}]
+    after = [{"obj": "C", "msg": "Retriggered", "date": 1030}]
     assert _has_retrigger(before, "C", 1000) is False
     assert _has_retrigger(after, "C", 1000) is True
 

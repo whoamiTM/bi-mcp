@@ -572,24 +572,32 @@ def _repeated_later(log_raw: Any, camera: str, after: int) -> list[dict[str, Any
     return out
 
 
-def _has_retrigger(log_entries: list[dict[str, Any]], camera: str, alert_ts: int) -> bool | None:
-    """Did a 'Retriggered' line for this camera appear after the alert?
-    None if only after a new trigger: then it may belong to that one.
+def _has_retrigger(log_raw: Any, camera: str, alert_ts: int) -> bool | None:
+    """Did this camera retrigger during the alert, within the log window?
 
-    The window opens before the alert, so an earlier alert's retrigger
-    must not count for this one.
+    None when the raw log can't tell. Blue Iris sums repeats into one line dated
+    by the last, so a line after the window may stand for one inside it, and a new
+    trigger that came first, also one summed into a later line, may own the retrigger.
     """
-    seen: dict[str, float] = {}
-    for e in log_entries:
-        d = e.get("_epoch")
-        if not isinstance(d, (int, float)) or d <= alert_ts or e.get("obj") != camera:
+    retriggers: list[float] = []
+    triggers: list[tuple[float, bool]] = []
+    for e in log_raw if isinstance(log_raw, list) else []:
+        if not isinstance(e, dict) or e.get("obj") != camera:
             continue
-        for word in ("Retriggered", "Triggered"):
-            if str(e.get("msg", "")).startswith(word):
-                seen[word] = min(d, seen.get(word, d))
-    if "Retriggered" not in seen:
+        d, msg = e.get("date"), str(e.get("msg", ""))
+        if not isinstance(d, (int, float)) or d <= alert_ts:
+            continue
+        summed = str(e.get("count") or 1) != "1"
+        if msg.startswith("Triggered"):
+            triggers.append((d, summed))
+        elif msg.startswith("Retriggered") and (summed or d <= alert_ts + _LOG_WINDOW_SEC):
+            retriggers.append(d)
+    if not retriggers:
         return False
-    return True if seen["Retriggered"] <= seen.get("Triggered", seen["Retriggered"]) else None
+    first = min(retriggers)
+    if first > alert_ts + _LOG_WINDOW_SEC or any(d < first or summed for d, summed in triggers):
+        return None
+    return True
 
 
 def _alert_appears_ended(
@@ -853,11 +861,7 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
         )
 
     zone_events = _extract_zone_events(log_window, camera)
-    retrigger_in_window: bool | None = _has_retrigger(log_window, camera, int(alert_ts))
-    if not retrigger_in_window and any(
-        str(e.get("msg", "")).startswith("Retriggered") for e in later_raw
-    ):
-        retrigger_in_window = None  # may be folded into that later line
+    retrigger_in_window = _has_retrigger(log_raw, camera, int(alert_ts))
     alert_ended = _alert_appears_ended(log_window, camera, int(alert_ts))
 
     # Strip the internal _epoch helper from anything we'd surface (not
