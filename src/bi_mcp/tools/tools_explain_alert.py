@@ -13,7 +13,6 @@ action set (via ``shape_actionset``) and emits per-row evidence:
   is error-prone:
   * Compound predicates (``P1+person``, ``car+licenseplate``)
   * Confidence thresholds (``person:80``)
-  * Cross-zone sequencing (``zones_match=cross``)
   * Wait-row downstream gating (``type=13`` with ``mode`` bitmask)
 - Cross-reference against the BI log over a ±2-minute window around
   the alert timestamp: every ``MQTT: Publish``, ``Email``, ``SMS``,
@@ -271,75 +270,6 @@ def _evaluate_object_filter(
     }
 
 
-def _evaluate_cross_zones(
-    row_zones: list[str],
-    alert_zones_raw: int,
-    log_zone_events: list[dict[str, Any]],
-) -> dict[str, Any]:
-    """For zones_match=cross — was the required zone sequence actually
-    crossed during this alert?
-
-    BI's cross-zone semantics (per manual § Trigger sources and zones):
-    requires the listed zones to be entered in order during the alert.
-    Alert metadata only gives us the final ``zones`` bitmask; the
-    *sequence* lives in the log as ``New trigger source/zones: …``
-    entries. We surface what's available and mark undetermined when
-    the sequence is unreconstructable.
-    """
-    if not row_zones:
-        return {"matched": None, "reason": "row has no required zones"}
-    # Decode alert_zones_raw bitmask to letters for comparison.
-    # Bit 0 = A, 1 = B, ... per the existing shaper convention.
-    present_zones: list[str] = []
-    for i, letter in enumerate("ABCDEFGH"):
-        if alert_zones_raw & (1 << i):
-            present_zones.append(letter)
-    all_present = all(z in present_zones for z in row_zones)
-    if not all_present:
-        missing = [z for z in row_zones if z not in present_zones]
-        return {
-            "matched": False,
-            "reason": f"cross-zone requires {row_zones} but alert zones were {present_zones}; missing {missing}",
-            "alert_zones": present_zones,
-            "required_zones_in_order": row_zones,
-        }
-    # All present; sequence check needs log evidence.
-    if not log_zone_events:
-        return {
-            "matched": None,
-            "reason": (
-                "all required zones present in alert, but cross-zone "
-                "ordering can't be confirmed from log (no zone-update "
-                "entries found in window)"
-            ),
-            "alert_zones": present_zones,
-            "required_zones_in_order": row_zones,
-        }
-    # Walk log_zone_events in chronological order, find the required
-    # zones in the listed order. A simplistic check: each required zone
-    # must appear (with the row's letter) at or after the previous one.
-    cursor = 0
-    seen_indices: list[int] = []
-    for i, ev in enumerate(log_zone_events):
-        if cursor >= len(row_zones):
-            break
-        if row_zones[cursor] in ev.get("zones", []):
-            seen_indices.append(i)
-            cursor += 1
-    matched = cursor >= len(row_zones)
-    return {
-        "matched": matched,
-        "required_zones_in_order": row_zones,
-        "alert_zones": present_zones,
-        "log_zone_events": log_zone_events,
-        "reason": (
-            "all required zones appeared in order during alert"
-            if matched
-            else f"only {cursor}/{len(row_zones)} required zones appeared in order"
-        ),
-    }
-
-
 def _evaluate_wait_row(
     row: dict[str, Any],
     alert_ended: bool | None,
@@ -507,7 +437,6 @@ def _extract_zone_events(log_entries: list[dict[str, Any]], camera: str) -> list
 def _build_row_explanation(
     row: dict[str, Any],
     alert_facts: dict[str, Any],
-    log_zone_events: list[dict[str, Any]],
     alert_ended: bool | None,
     retrigger_in_window: bool | None,
 ) -> dict[str, Any]:
@@ -569,14 +498,6 @@ def _build_row_explanation(
     if complex_findings:
         out["complex_predicate_evaluations"] = complex_findings
 
-    # Cross-zone evaluation when row uses zones_match=cross.
-    if filters.get("zones_match") == "cross" and filters.get("zones"):
-        out["cross_zone_evaluation"] = _evaluate_cross_zones(
-            filters["zones"],
-            alert_facts.get("zones_raw", 0),
-            log_zone_events,
-        )
-
     # Verdict is left as None when only simple-filter data is in play —
     # the agent reads `filters` and `alert.memo`/`profile`/etc. to
     # render the final FIRED/SUPPRESSED call. Per AGENTS.md Rule 5.5,
@@ -586,21 +507,27 @@ def _build_row_explanation(
         "Simple-filter verdict left to caller. Compare alert facts in "
         "the envelope (memo, profile_at_trigger, zones, trigger_source) "
         "against this row's `filters` block. Comparator verdicts for "
-        "complex cases are under `complex_predicate_evaluations`, "
-        "`cross_zone_evaluation`, and (for wait rows) `wait`."
+        "complex cases are under `complex_predicate_evaluations` and "
+        "(for wait rows) `wait`."
     )
     return out
 
 
 def _build_alert_facts(
     clip_info: dict[str, Any],
+    path: str,
 ) -> dict[str, Any]:
     """Distill the clip-info response into the facts the comparator and
     the agent both need.
     """
     memo = clip_info.get("memo")
+    # clipstats answers a recorded alert's path with the parent recording's.
+    # A still's differs only by its '.jpg'.
+    replied = clip_info.get("path")
+    parent = replied if replied and replied.split(".")[0] != path.split(".")[0] else None
     return {
-        "path": clip_info.get("path"),
+        "path": path if parent else replied or path,
+        **({"clip": parent} if parent else {}),
         "camera": clip_info.get("camera"),
         "date": clip_info.get("date"),
         "memo": memo,
@@ -771,7 +698,7 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
             f"can't identify which alert to analyze."
         )
 
-    alert_facts = _build_alert_facts(clip_info)
+    alert_facts = _build_alert_facts(clip_info, path)
 
     # 2) Pull the camera's decoded action set.
     parsed, age_days = reg_mod.parse_reg(camera, key_path="Alerts")
@@ -927,7 +854,7 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
     for row in on_trigger_block.get("actions", []):
         rows_out.append(
             _build_row_explanation(
-                row, alert_facts, zone_events, alert_ended, retrigger_in_window
+                row, alert_facts, alert_ended, retrigger_in_window
             )
         )
 
@@ -955,9 +882,8 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
             "profiles, zones, trigger sources). Compare them against `alert` "
             "to decide FIRED vs SUPPRESSED for the simple cases. Where this "
             "tool emits a verdict (UNKNOWN, SUPPRESSED-on-disabled, "
-            "WAIT_GATE) or evaluations (complex_predicate_evaluations, "
-            "cross_zone_evaluation), those cover cases where caller "
-            "reasoning is error-prone. Cross-check against "
+            "WAIT_GATE) or complex_predicate_evaluations, those cover "
+            "cases where caller reasoning is error-prone. Cross-check against "
             "`log_cross_reference.observed_actions` to confirm what BI "
             "actually did. If `actionset_meta.enabled` is false the whole "
             "On Trigger set is switched off, so no row runs. Blue Iris sums "
@@ -981,7 +907,7 @@ def register() -> None:
             "at trigger, zones), each action row with its decoded filters, "
             "comparator verdicts for the cases that need them (compound "
             "predicates like 'car+licenseplate', confidence thresholds "
-            "like 'person:80', cross-zone sequencing, wait-row gating), "
+            "like 'person:80', wait-row gating), "
             "and a ±2-minute log cross-reference of what BI actually did "
             "(MQTT publishes, email/SMS/FTP results, AI cancellations). "
             "Simple filter matches (object-in-list, profile, source bit) "

@@ -646,3 +646,21 @@ def test_concurrent_smoke_script_checks_the_verdict(monkeypatch, reply, code):
     monkeypatch.setattr(smoke, "from_env", lambda: client)
     monkeypatch.setitem(smoke.TOOLS, "bi_set_camera", lambda c, a: dict(reply))
     assert smoke.main() == code
+
+
+@pytest.mark.parametrize(
+    ("asked", "replied", "expected"),
+    [
+        ("@13.bvr", "@12.bvr", ("@13.bvr", "@12.bvr")),
+        ("@14", "@14.jpg", ("@14.jpg", None)),
+    ],
+)
+def test_explained_alert_carries_its_own_path(asked, replied, expected):
+    """Blue Iris answers a recorded alert's path with the parent recording's; it was shown as the alert's."""
+    facts = tools_explain_alert._build_alert_facts({"path": replied}, asked)
+    assert (facts["path"], facts.get("clip")) == expected
+
+
+def test_explain_alert_chain_reports_the_path_it_was_given(monkeypatch):
+    out = _explain(monkeypatch, header={"enabled": 1}, log=[], path="@2.bvr")
+    assert (out["alert"]["path"], out["alert"]["clip"]) == ("@2.bvr", "@1.bvr")
