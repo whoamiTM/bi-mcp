@@ -137,19 +137,22 @@ def _hidden(value: Any, short: str) -> str:
 
 
 def _hide_in_address(address: str, short: str) -> str:
-    if "@" in address:
-        return _hidden(address, short)
+    """Shows the harmless start of an address and hides all from the first doubtful
+    part on: where a secret ends can't be told."""
+    start = _SECRET_STARTS_RE.search(address)
+    end = 0 if "@" in address else start.start() if start else len(address)
     query = address.find("?")
-
-    def part(m: re.Match[str]) -> str:
+    host = _HOST_RE.match(address) if "://" in address else None
+    for m in _PARAM_RE.finditer(address, host.end() if host else 0):
         name, eq, value = m.group().partition("=")
-        if not eq:  # a path segment, or a bare value in the query
-            return m.group() if query < 0 or m.start() < query else _hidden(m.group(), short)
-        if name.lower() in _HARMLESS_PARAMS and re.fullmatch(r"[\w.:-]*", value):
-            return m.group()
-        return f"{name}={_hidden(value, short)}" if value else m.group()
-
-    return _PARAM_RE.sub(part, address)
+        if eq:
+            harmless = name.lower() in _HARMLESS_PARAMS and re.fullmatch(r"[\w.-]*", value)
+        else:  # part of the path, or a bare value in the query
+            harmless = ":" not in name and (query < 0 or m.start() < query)
+        if not harmless:
+            end = min(end, m.start())
+            break
+    return address if end == len(address) else address[:end] + _hidden(address[end:], short)
 
 
 def _hide_secrets(vals: dict[str, Any], short: str) -> dict[str, Any]:

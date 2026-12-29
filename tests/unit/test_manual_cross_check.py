@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import time
 from types import SimpleNamespace
 
@@ -208,6 +209,17 @@ _LEAKS = [
     "rtsp://admin:HUNTER2@10.0.0.1/live",
     "/admin:HUNTER2@/live",
     "/s?HUNTER2",
+    "/s?HUNTER2=",
+    "/s?p=a&HUNTER2=b",
+    "/s?p=a/channel=HUNTER2",
+    "/s?p=a?HUNTER2/b",
+    "/s?channel=1/HUNTER2",
+    "/s?channel=admin:HUNTER2",
+    "/{}:HUNTER2/live".format("password"),
+    "/admin:HUNTER2/live",
+    "/webhook/HUNTER2",
+    "/bot1:HUNTER2/x",
+    "/s?channel=1&token=a&subtype=HUNTER2",
 ]
 
 
@@ -233,6 +245,6 @@ def test_ordinary_addresses_are_shown(path):
     assert reg._hide_secrets({"ip_path": path}, "Yard")["ip_path"] == path
 
 
-def test_hidden_address_keeps_the_harmless_part():
+def test_hidden_address_keeps_the_harmless_start():
     out = reg.hide_address_secrets({"ippath": "/s?channel=1&p=HUNTER2&subtype=0"})["ippath"]
-    assert out.startswith("/s?channel=1&p=(hidden #") and out.endswith("&subtype=0")
+    assert re.fullmatch(r"/s\?channel=1&\(hidden #[0-9a-f]{12}\)", out)
