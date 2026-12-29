@@ -91,6 +91,19 @@ _SECRET_STARTS_RE = re.compile(
 )
 _TAG_KEY = os.urandom(32)
 
+# Camera stream and control addresses: `camconfig` names, then `.reg` names. Camera
+# makers use any name for the password (`loginpas`, `psw`, `p`), so here every value
+# is hidden unless its name is known to be harmless. A key that is part of the path
+# itself can't be told from the path.
+_ADDRESSES = frozenset(
+    {"ippath", "subpath", "ip_path", "ip_subpath", "ip_apath", "ptz_page", "image_page", "events_page", "uri"}
+)
+_HARMLESS_PARAMS = frozenset(
+    """action audio bitrate camera ch channel cmd codec compression fps height proto quality rate res
+    resolution stream streamtype subtype trackid transportmode unicast video videocodec width""".split()
+)
+_PARAM_RE = re.compile(r"[^?&;/]+")
+
 
 def camera_short_token(value: Any, short: str) -> Any:
     """Substitute a camera's short name with the ``<CAM>`` token inside
@@ -123,6 +136,22 @@ def _hidden(value: Any, short: str) -> str:
     return f"(hidden #{hmac.new(_TAG_KEY, text, 'sha256').hexdigest()[:12]})"
 
 
+def _hide_in_address(address: str, short: str) -> str:
+    if "@" in address:
+        return _hidden(address, short)
+    query = address.find("?")
+
+    def part(m: re.Match[str]) -> str:
+        name, eq, value = m.group().partition("=")
+        if not eq:  # a path segment, or a bare value in the query
+            return m.group() if query < 0 or m.start() < query else _hidden(m.group(), short)
+        if name.lower() in _HARMLESS_PARAMS and re.fullmatch(r"[\w.:-]*", value):
+            return m.group()
+        return f"{name}={_hidden(value, short)}" if value else m.group()
+
+    return _PARAM_RE.sub(part, address)
+
+
 def _hide_secrets(vals: dict[str, Any], short: str) -> dict[str, Any]:
     """One key's values, with secrets hidden. See the note above."""
     lower = {k.lower(): v for k, v in vals.items()}
@@ -132,6 +161,8 @@ def _hide_secrets(vals: dict[str, Any], short: str) -> dict[str, Any]:
         web = name in ("web_path", "web_params") and lower.get("web_proto1") != _MQTT
         if not v or not isinstance(v, (str, bytes, list, tuple)):
             pass
+        elif name in _ADDRESSES and isinstance(v, str):
+            v = _hide_in_address(v, short)
         elif (
             _SECRET_NAME_RE.search(name)
             or name == "web_params" and web

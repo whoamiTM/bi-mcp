@@ -297,7 +297,8 @@ pytest tests/ -q
 Blue Iris JSON (on `bi_list_alerts`/`bi_list_clips`/`bi_list_log` an explicit
 `limit` still caps the list). Passwords, keys, program arguments and http(s)
 web-action addresses in `.reg` exports stay hidden either way (in MQTT payloads,
-only what looks like a credential); look in Blue Iris for them. On `bi_set_camera`, `bi_set_profile` and
+only what looks like a credential). In a camera's stream address, unknown values
+are hidden too, but a key that is part of the path itself still shows. Look in Blue Iris for hidden values. On `bi_set_camera`, `bi_set_profile` and
 `bi_update_record` it raises instead when the change couldn't be confirmed; the
 write may still have run.
 

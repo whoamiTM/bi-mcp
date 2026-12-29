@@ -80,7 +80,8 @@ shaper. On `bi_list_alerts`/`bi_list_clips`/`bi_list_log` an explicit
 `limit` still caps the raw list, and `bi_list_log`'s filters still apply (entries
 stay verbatim). Three things are never shown, raw or not: the session token, the Blue Iris
 license key, and secrets in `.reg` exports (passwords, service keys, web headers, program
-arguments, and all of an http(s) web action but its host). In text that is shown,
+arguments, and all of an http(s) web action but its host). In a stream address,
+unknown values are hidden, but a key that is part of the path shows. In other text,
 such as MQTT payloads, only what looks like a credential is hidden, so one in an
 unusual form can get through. Hidden parts show as `(hidden #tag)`: equal tags mean
 equal values within one server run. Look in Blue Iris for the value itself. On
@@ -416,12 +417,10 @@ unexpected change comes back as `verified: false`, with `previous_memo` /
 
 ### Rule 7.5 — record numbers change every day
 
-Blue Iris renumbers alerts and clips when it compacts its database, daily by
-default. An `@record` from before that fails or, in principle, names another
-item. Look the alert or clip up again (`bi_list_alerts`, `bi_list_clips`) right
-before `bi_update_record` or `bi_export_clip`; don't reuse one from earlier or
-from notes. While the compact runs, list tools raise "clip database is busy":
-that is not "nothing recorded".
+Blue Iris renumbers alerts and clips in its daily database compact. An older
+`@record` fails or, in principle, names another item: list again right before
+`bi_update_record` or `bi_export_clip`. While the compact runs, tools raise
+"clip database is busy": that is not "nothing recorded".
 
 ### Rule 8 — `bi_set_camera` op-specific gotchas
 

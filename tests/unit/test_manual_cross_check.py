@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from bi_mcp import reg
 from bi_mcp.errors import BiAdminRequired, BiError, BiUnreachable
 from bi_mcp.tools import (
     tools_alert_image,
@@ -191,3 +192,47 @@ def test_set_camera_raw_hides_a_password_in_the_address():
     assert "HUNTER2" not in json.dumps(out)
     assert out["data"]["audio"] is True
     assert "HUNTER2" in json.dumps(reply)
+
+
+# --- in a stream address, only known-harmless values are shown --------------
+
+_LEAKS = [
+    "/videostream.cgi?loginuse=admin&loginpas=HUNTER2",
+    "/v.cgi?user=a&psw=HUNTER2",
+    "/s?u=a&p=HUNTER2",
+    "/s?channel=1&P=HUNTER2&subtype=0",
+    "/user=admin_password=HUNTER2_channel=1_stream=0.sdp",
+    "/s?channel=1_psw=HUNTER2",
+    "/s?channel=1%26psw=HUNTER2",
+    "/s;x=HUNTER2",
+    "rtsp://admin:HUNTER2@10.0.0.1/live",
+    "/admin:HUNTER2@/live",
+    "/s?HUNTER2",
+]
+
+
+@pytest.mark.parametrize("path", _LEAKS)
+def test_address_values_are_hidden_unless_known_harmless(path):
+    assert "HUNTER2" not in json.dumps(reg.hide_address_secrets({"ippath": path, "subpath": path}))
+    for name in ("ip_path", "ip_subpath", "ip_apath", "ptz_page", "image_page", "events_page", "uri"):
+        assert "HUNTER2" not in json.dumps(reg._hide_secrets({name: path}, "Yard"))
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/cam/realmonitor?channel=1&subtype=0&unicast=true&proto=Onvif",
+        "/h264_ulaw.sdp",
+        "/Streaming/Channels/101?transportmode=unicast",
+        "/axis-media/media.amp?videocodec=h264&resolution=1920x1080&fps=15",
+        "",
+    ],
+)
+def test_ordinary_addresses_are_shown(path):
+    assert reg.hide_address_secrets({"ippath": path})["ippath"] == path
+    assert reg._hide_secrets({"ip_path": path}, "Yard")["ip_path"] == path
+
+
+def test_hidden_address_keeps_the_harmless_part():
+    out = reg.hide_address_secrets({"ippath": "/s?channel=1&p=HUNTER2&subtype=0"})["ippath"]
+    assert out.startswith("/s?channel=1&p=(hidden #") and out.endswith("&subtype=0")
