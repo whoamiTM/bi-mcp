@@ -70,7 +70,7 @@ already hold a camera roster; otherwise call `bi_list_cameras` once and reuse th
 | `bi_trigger_camera`     | `trigger`    |   ✓    |     ✓     | Fire a synthetic motion trigger                                |
 | `bi_set_ptz_preset`     | `ptz` (cmd)  |        |     ✓     | Recall a PTZ preset (1-20)                                     |
 | `bi_set_profile`        | `status` set |   ✓    |     ✓     | Switch active profile                                          |
-| `bi_export_clip`        | `export`     |   ✓    |     ✓     | Async MP4/AVI/WMV export from a clip range (modes: create / status / list). Requires BI user `clipcreate=true` |
+| `bi_export_clip`        | `export`     |        |     ✓     | Async MP4/AVI/WMV export from a clip range (modes: create / status / list). Requires BI user `clipcreate=true` |
 | `bi_update_record`      | `update`     |        |     ✓     | Set memo (≤35 chars) and/or flag bits (flagged/protected/archive/export_flag) on one alert or clip @record. Read-before-write captures previous_memo + previous_flags |
 | `bi_set_camera`         | `camconfig`  |   ✓    |     ✓     | 9 ops: hide, enable, audio, output, manrec, pause, profile+lock, reset (stream reload), reboot. All verify post-write; reset/reboot have extended verify windows. |
 
@@ -79,8 +79,8 @@ instead of the shaped view. Use it when shaping might be hiding a field
 you need, or when a future BI build's response shape doesn't match the
 shaper. On `bi_list_alerts`/`bi_list_clips`/`bi_list_log` an explicit
 `limit` still caps the raw list, and `bi_list_log`'s filters still apply (entries
-stay verbatim). Two things are never shown, raw or not: the session token, and
-secrets in `.reg` exports (passwords, service keys, web headers, program
+stay verbatim). Three things are never shown, raw or not: the session token, the Blue Iris
+license key, and secrets in `.reg` exports (passwords, service keys, web headers, program
 arguments, and all of an http(s) web action but its host). In text that is shown,
 such as MQTT payloads, only what looks like a credential is hidden, so one in an
 unusual form can get through. Hidden parts show as `(hidden #tag)`: equal tags mean
@@ -328,7 +328,14 @@ bi_set_profile(profile=prev_profile)
 # if you also toggled hold via profile=-1 mid-flow, revert that with another -1
 ```
 
-**This does not restore a hold.** Switching profile from hold (`lock` 1)
+**This does not restore a running schedule.** Switching profile from run
+(`lock` 0) leaves BI on temporary (`lock` 2), and the revert call does too. BI
+returns to run by itself after the timeout on its Profiles settings page, but
+never if that is 0. If `previous_lock` was 0 and `lock` now reads 2, say so and
+tell the user they can click the pause icon in Blue Iris to return to run;
+don't report the revert as complete.
+
+**It does not restore a hold either.** Switching profile from hold (`lock` 1)
 leaves BI on temporary (`lock` 2), and the revert call does too. Only
 re-sending the same profile engages hold, which the tool refuses. If
 `previous_lock` was 1 (hold), say so and ask the user to re-engage hold in
@@ -350,7 +357,7 @@ The tool does a mandatory `bi_get_status` pre-read to capture
 the requested change actually landed. The return value is
 `{ok, verified, profile, lock, previous_profile, previous_lock}` (plus
 `verify_error_kind`/`verify_error` when unverified) so the agent can revert
-either axis. `ok` is write-acceptance only; a post-read mismatch comes back
+the profile and report the lock. `ok` is write-acceptance only; a post-read mismatch comes back
 as `verified:false, verify_error_kind:"verify_mismatch"` rather than a
 raised error, and any verify-read failure after an accepted write (auth
 blip, unreachable, HTTP 5xx, non-JSON, 404) comes back as `verified:false`
@@ -423,14 +430,12 @@ unexpected change comes back as `verified: false`, with `previous_memo` /
 
 The BI `export` cmd is gated on the per-user **`clipcreate`** capability
 (manual § *login* reply table: "may take snapshots, start manual recording,
-export/convert clips"), **not on the admin flag**. A user can have
-`admin=true` and still get BI's `Access denied` here. Check
-`bi_get_session()["clipcreate"]` before calling; if false, point the user
-at BI → Settings → Users → \<the user\> → enable **"Create clips"**
-(manual § 6605: the Create clips privilege gates "snapshots, manual video
-recordings, or to crop and export video"). This applies to whichever
-account `bi_export_clip` routes through (it goes admin-side, so that's
-`BI_ADMIN_USER` if explicit-admin is configured, otherwise `BI_USER`).
+export/convert clips"), **not on the admin flag**. Call `bi_export_clip` without
+checking first: it uses whichever configured account has the permission, and if none
+does it refuses before sending anything and names them. `bi_get_session` shows only
+`BI_USER`, so `clipcreate: false` there does not mean the export will fail. On that
+refusal, point the user at BI → Settings → Users → \<a user it named\> → enable
+**"Create clips"** (manual § 6605).
 
 ---
 

@@ -87,6 +87,14 @@ def _tool_get_alert_image(client: BiClients, args: dict) -> Any:
     # earliest, so it only wins when every alert lacks a date.
     alert = max(alerts, key=lambda a: a.get("date") or "")
 
+    # alertlist also takes a group's name and answers with its cameras' alerts.
+    source = alert.get("camera")
+    if source and str(source).casefold() != short.casefold():
+        raise BiBadRequest(
+            f"{short!r} is a group: its latest alert is from {source!r}. "
+            "Pass one camera's short name."
+        )
+
     raw_path = alert.get("path")
     if not raw_path:
         raise BiNotFound(

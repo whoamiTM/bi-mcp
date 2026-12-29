@@ -71,7 +71,8 @@ def _tool_get_session(client: BiClients, args: dict) -> Any:
         client.ensure_login()
     raw = client.login_data or {}
     if args.get("raw"):
-        return raw
+        # `license` is the Blue Iris license key (manual § login).
+        return {k: "(hidden)" if k.lower() == "license" else v for k, v in raw.items()}
     return shapers.shape_session_info(raw)
 
 
@@ -121,7 +122,7 @@ def register() -> None:
         "bi_get_session",
         _tool_get_session,
         description=(
-            "Blue Iris version/license, time zone, capabilities of the current user "
+            "Blue Iris version, time zone, capabilities of the current user "
             "(admin/ptz/clips/etc), and available profile/schedule/stream names."
         ),
         schema={"type": "object", "properties": {**COMMON_SCHEMA}, "additionalProperties": False},

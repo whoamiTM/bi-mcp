@@ -81,7 +81,7 @@ def test_unknown_mask_bits_are_dropped_but_kept_in_raw():
 def test_explain_alert_chain_shows_no_raw_so_the_manual_points_at_actionset():
     row = shapers._shape_action_entry(0, {"type": 1, "enabled": 1, "trig_zones": 256})
     facts = {"memo_objects": [], "memo": "", "profile": 1, "zones": []}
-    got = tools_explain_alert._build_row_explanation(row, facts, [], None, False)
+    got = tools_explain_alert._build_row_explanation(row, facts)
     assert got["filters"]["zones"] == []
     assert "raw" not in got
     assert "without `raw`: check them against\n`bi_get_actionset`" in (ROOT / "AGENTS.md").read_text(encoding="utf-8")

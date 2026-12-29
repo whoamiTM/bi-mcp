@@ -13,7 +13,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from bi_mcp import cli, reg
+from bi_mcp import cli, reg, shapers
 from bi_mcp.errors import BiAdminRequired, BiBadRequest, BiError, BiMutationsDisabled, BiNotFound
 from bi_mcp.tools import (
     tools_actionset,
@@ -497,7 +497,7 @@ def test_audit_of_an_empty_list_is_an_error():
 # --- bi_explain_alert_chain ---------------------------------------------------
 
 
-def _explain(monkeypatch, *, header, log, **args):
+def _explain(monkeypatch, *, header, log, page=None, row=None, **args):
     ts = int(time.time()) - 1800
     client = MagicMock()
     client.call.return_value = {
@@ -506,9 +506,11 @@ def _explain(monkeypatch, *, header, log, **args):
     client.admin_call.return_value = (
         [{**e, "date": ts + e["date"]} for e in log] if isinstance(log, list) else log
     )
-    parsed = {"Alerts\\OnTrigger\\0": {"type": 5, "enabled": 1}}
+    parsed = {"Alerts\\OnTrigger\\0": row or {"type": 5, "enabled": 1}}
     if header is not None:
         parsed["Alerts\\OnTrigger"] = header
+    if page is not None:
+        parsed["Alerts\\1"] = page
     monkeypatch.setattr(tools_explain_alert.reg_mod, "parse_reg", lambda *a, **k: (parsed, 0.0))
     return tools_explain_alert._tool_explain_alert_chain(client, {"camera": "a", "path": "@1.bvr", **args})
 
@@ -646,3 +648,203 @@ def test_concurrent_smoke_script_checks_the_verdict(monkeypatch, reply, code):
     monkeypatch.setattr(smoke, "from_env", lambda: client)
     monkeypatch.setitem(smoke.TOOLS, "bi_set_camera", lambda c, a: dict(reply))
     assert smoke.main() == code
+
+
+@pytest.mark.parametrize(
+    ("asked", "replied", "expected"),
+    [
+        ("@13.bvr", "@12.bvr", ("@13.bvr", "@12.bvr")),
+        ("@14", "@14.jpg", ("@14.jpg", None)),
+        ("@12.bvr", "@12.bvr", ("@12.bvr", None)),
+    ],
+)
+def test_clip_info_carries_the_alerts_own_path(asked, replied, expected):
+    """Blue Iris answers a recorded alert's path with the parent recording's; it was
+    shown as the alert's, so a later bi_update_record would have changed the recording."""
+    client = MagicMock()
+    client.call.return_value = {"camera": "a", "path": replied}
+    out = tools_alerts._tool_get_clip_info(client, {"path": asked})
+    assert (out["path"], out.get("clip")) == expected
+
+
+def test_explain_alert_chain_reports_the_path_it_was_given(monkeypatch):
+    out = _explain(monkeypatch, header={"enabled": 1}, log=[], path="@2.bvr")
+    assert (out["alert"]["path"], out["alert"]["clip"]) == ("@2.bvr", "@1.bvr")
+
+
+def test_explain_says_the_alert_has_no_trigger_source(monkeypatch):
+    """Callers were told to compare rows with an alert field that isn't there."""
+    out = _explain(monkeypatch, header={"enabled": 1}, log=[])
+    says = "The alert does not record its trigger source"
+    assert "trigger_source" not in out["alert"]
+    assert says in out["guidance"] and says in out["rows"][0]["verdict_note"]
+
+
+@pytest.mark.parametrize(
+    ("mode", "ms", "log"),
+    [
+        (1, 60000, []),
+        (4, 2000, [{"date": 100, "obj": "a", "level": 3, "msg": "Retriggered: Motion_A"}]),
+        (2, 2000, [{"date": 100, "obj": "a", "level": 3, "msg": "Triggered: Motion_A"}]),
+    ],
+)
+def test_wait_row_shows_its_settings_and_no_outcome(monkeypatch, mode, ms, log):
+    """An empty log gave "queues_empty met", and a retrigger 100 s after the alert
+    "released" a 2 s wait. Nothing Blue Iris records shows what a wait did."""
+    wait = {"type": 13, "enabled": 1, "mode": mode, "breaktime": ms, "crossing": "A-B", "reqtrigger": 1, "cancelq": 1}
+    row = _explain(monkeypatch, header={"enabled": 1}, log=log, row=wait)["rows"][0]
+    assert row["verdict"] is None
+    assert "whether the rows after it ran is unknown" in row["verdict_note"]
+    assert row["wait"] == {
+        "wait_conditions": [{1: "queues_empty", 2: "no_longer_triggered", 4: "retriggered"}[mode]],
+        "mode_raw": mode,
+        "max_wait_ms": ms,
+        "cancel_previous_actions": True,
+        "cancel_rest_if_no_longer_triggered": True,
+        "continue_only_if_zone_crossing": "A-B",
+    }
+
+
+_COPIES_B = "its Alerts page copies b's: b's action set may be used instead, so check both"
+_OFF = "its on_trigger set is switched off"
+
+
+@pytest.mark.parametrize(
+    ("page", "enabled", "says"),
+    [
+        ({"sync": 1, "camsync": "b"}, 1, [_COPIES_B]),
+        ({"sync": 0, "camsync": "b"}, 0, [_OFF]),
+        ({"sync": 1, "camsync": "b"}, 0, [_COPIES_B, _OFF]),
+        ({"sync": 0, "camsync": "b"}, 1, None),
+    ],
+)
+def test_every_action_tool_says_when_the_rows_may_not_run(monkeypatch, page, enabled, says):
+    """Rows of a copied Alerts page or a switched-off set were listed like any other."""
+    parsed = {
+        "Alerts\\1": page,
+        "Alerts\\OnTrigger": {"enabled": enabled},
+        "Alerts\\OnTrigger\\0": {"type": 5, "enabled": 1},
+    }
+    for t in (tools_actionset, tools_audit_actions):
+        monkeypatch.setattr(t.reg_mod, "parse_reg", lambda *a, **k: (parsed, 0.0))
+    got = tools_actionset._tool_get_actionset(MagicMock(), {"camera": "a"})
+    assert got["meta"].get("rows_may_not_run") == says
+    audit = tools_audit_actions._tool_audit_actions(MagicMock(), {"cameras": ["a"]})
+    assert audit["meta"]["rows_may_not_run"] == ({"a": says} if says else {})
+    explained = _explain(monkeypatch, header={"enabled": enabled}, log=[], page=page)
+    assert explained["actionset_meta"].get("rows_may_not_run") == says
+
+
+@pytest.mark.parametrize("data", [{"session": "NEW"}, {"code": 5, "session": "NEW"}, "bad TOK", {"reason": "bad TOK"}])
+def test_failure_reason_has_no_session_token(data):
+    from bi_mcp.client import _fail_reason
+
+    said = _fail_reason({"data": data}, "TOK")
+    assert "TOK" not in said and "NEW" not in said and said
+
+
+def test_login_refusal_has_no_session_token(monkeypatch):
+    from bi_mcp.client import BiClient
+    from bi_mcp.errors import BiAuthFailed
+
+    replies = iter([
+        {"result": "fail", "session": "TOK"},
+        {"result": "fail", "data": {"reason": "bad session TOK"}},
+    ])  # fmt: skip
+    c = BiClient(host="h", port=1, user="u", password="p")
+    monkeypatch.setattr(c, "_post", lambda body: next(replies))
+    with pytest.raises(BiAuthFailed) as e:
+        c.ensure_login()
+    assert str(e.value) == "Blue Iris rejected login: bad session (hidden)"
+
+
+def test_raw_explanation_marks_a_copied_alerts_page(monkeypatch):
+    out = _explain(monkeypatch, header={"enabled": 1}, log=[], page={"sync": 1, "camsync": "b"}, raw=True)
+    assert out["synced_with"]["Alerts\\OnTrigger\\0"].startswith("b ")
+
+
+def test_alert_image_of_a_group_is_refused():
+    """A group's newest alert came back labelled with the group's name."""
+    client = MagicMock()
+    client.call.return_value = [{"camera": "CamB", "path": "@1.bvr", "date": 5}]
+    with pytest.raises(BiBadRequest) as e:
+        tools_alert_image._tool_get_alert_image(client, {"camera": "Outdoor"})
+    assert str(e.value) == (
+        "'Outdoor' is a group: its latest alert is from 'CamB'. Pass one camera's short name."
+    )
+    client.get_bytes.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("trigger", "expected"),
+    [
+        (None, True),
+        ({"date": 20}, None),
+        ({"date": 60}, True),
+        ({"date": 60, "count": "3"}, None),
+        ({"date": 900, "count": "3"}, None),
+        ({"date": 900}, True),
+        ({"date": 900, "count": "3", "obj": "b"}, True),
+    ],
+)
+def test_retrigger_of_a_later_trigger_is_not_this_alerts(monkeypatch, trigger, expected):
+    """A trigger before the retrigger, also one summed into a later line, may own it."""
+    log = [{"date": 40, "obj": "a", "level": 3, "msg": "Retriggered: Motion_A"}]
+    if trigger:
+        log.append({"obj": "a", "level": 3, "msg": "Triggered: Motion_A", **trigger})
+    out = _explain(monkeypatch, header={"enabled": 1}, log=log)["log_cross_reference"]
+    assert out["retrigger_in_window"] is expected
+
+
+def test_failed_call_hides_the_session_it_sent(monkeypatch):
+    from bi_mcp.client import BiClient
+
+    c = BiClient(host="h", port=1, user="u", password="p")
+    c.session = "TOK"
+    monkeypatch.setattr(c, "_post", lambda body: {"result": "fail", "data": {"reason": "bad camera TOK"}})
+    with pytest.raises(BiError) as e:
+        c.call("x")
+    assert str(e.value) == "Blue Iris cmd=x failed: bad camera (hidden)"
+
+
+def test_failed_retry_hides_the_new_session(monkeypatch):
+    from bi_mcp.client import BiClient
+    from bi_mcp.errors import BiAuthFailed
+
+    c = BiClient(host="h", port=1, user="u", password="p")
+    c.session = "OLD"
+    monkeypatch.setattr(c, "_relogin", lambda stale: "TOK")
+    monkeypatch.setattr(
+        c, "_post", lambda body: {"result": "fail", "data": {"reason": f"unauthorized {body['session']}"}}
+    )
+    with pytest.raises(BiAuthFailed) as e:
+        c.call("status")
+    assert str(e.value) == "Blue Iris cmd=status failed after re-login: unauthorized (hidden)"
+
+
+@pytest.mark.parametrize("session", [123, "123"])
+def test_rejected_login_with_a_numeric_session_still_starts_the_cooldown(monkeypatch, session):
+    """Hiding the token crashed on a number, so the next call sent the login again."""
+    from bi_mcp.client import BiClient
+    from bi_mcp.errors import BiAuthFailed
+
+    sent = []
+
+    def post(body):
+        sent.append(body)
+        if "response" not in body:
+            return {"result": "fail", "session": session}
+        return {"result": "fail", "data": {"reason": "rejected 123"}}
+
+    c = BiClient(host="h", port=1, user="u", password="p")
+    monkeypatch.setattr(c, "_post", post)
+    for _ in range(2):
+        with pytest.raises(BiAuthFailed, match=r"rejected \(hidden\)"):
+            c.ensure_login()
+    assert sum("response" in b for b in sent) == 1
+
+
+def test_failure_reason_hides_a_numeric_session():
+    from bi_mcp.client import _fail_reason
+
+    assert _fail_reason({"data": {"reason": "bad 123"}}, 123) == "bad (hidden)"

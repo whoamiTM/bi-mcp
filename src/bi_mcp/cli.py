@@ -160,7 +160,8 @@ def cli_main(argv: list[str]) -> int:
         client = from_env()
         result = TOOLS[tool_name](client, args)
         print(json.dumps(result, indent=2, default=str))
-        return 0
+        failed = isinstance(result, dict) and (result.get("ok") is False or result.get("verified") is False)
+        return 1 if failed else 0
     except BiError as e:
         print(json.dumps(e.to_dict(), indent=2), file=sys.stderr)
         return 1

@@ -3,8 +3,7 @@
 Given a live alert from ``bi_list_alerts``, walks the camera's decoded
 action set (via ``shape_actionset``) and emits per-row evidence:
 
-- The alert's facts (memo, zones, profile-at-trigger, preset-at-trigger,
-  trigger source) — pulled from ``bi_get_clip_info``.
+- The alert's facts (memo, license plate, zones, profile-at-trigger, preset-at-trigger) — pulled from ``bi_get_clip_info``.
 - Each row's decoded filter block, presented as raw facts the caller
   can compare against alert facts. Simple filters (object-in-list,
   profile-membership, zone-presence, source-bit) are left for the agent
@@ -13,8 +12,8 @@ action set (via ``shape_actionset``) and emits per-row evidence:
   is error-prone:
   * Compound predicates (``P1+person``, ``car+licenseplate``)
   * Confidence thresholds (``person:80``)
-  * Cross-zone sequencing (``zones_match=cross``)
-  * Wait-row downstream gating (``type=13`` with ``mode`` bitmask)
+- Wait rows (``type=13``): their settings only, never whether the wait
+  started or how it ended. Neither the log nor the alert records that.
 - Cross-reference against the BI log over a ±2-minute window around
   the alert timestamp: every ``MQTT: Publish``, ``Email``, ``SMS``,
   ``FTP``, ``CopyFile``, and ``AI: Alert canceled`` line attributed to
@@ -124,6 +123,7 @@ def _evaluate_compound_predicate(
     pred: str,
     memo_objects: dict[str, int | None],
     active_preset: int | None,
+    plate: Any = None,
 ) -> dict[str, Any]:
     """Evaluate one compound predicate term against the alert.
 
@@ -179,8 +179,11 @@ def _evaluate_compound_predicate(
                 "memo_confidence_pct": memo_objects.get(obj),
                 "matched": present,
             }
+            # The plate has its own field, which carries no confidence.
+            if plate and obj == str(plate).strip().lower():
+                comp["matched_plate"] = comp["matched"] = True
             components.append(comp)
-            matched = present
+            matched = comp["matched"]
         if not matched:
             all_matched = False
 
@@ -242,6 +245,7 @@ def _evaluate_object_filter(
     raw_value: str | None,
     memo_objects: dict[str, int | None],
     active_preset: int | None,
+    plate: Any = None,
 ) -> dict[str, Any] | None:
     """For trig_object / trig_skip — break the comma-list into terms and
     return a comparator verdict ONLY for terms that need one (compound
@@ -255,7 +259,7 @@ def _evaluate_object_filter(
     for term in terms:
         if "+" in term or ":" in term:
             complex_results.append(
-                _evaluate_compound_predicate(term, memo_objects, active_preset)
+                _evaluate_compound_predicate(term, memo_objects, active_preset, plate)
             )
     if not complex_results:
         return None
@@ -266,211 +270,39 @@ def _evaluate_object_filter(
             "Verdicts here cover compound (X+Y) and threshold (X:80) "
             "predicates only. Bare-name terms are listed in "
             "filters.objects/filters.skip — match them against alert.memo "
-            "directly."
+            "and alert.plate directly."
         ),
     }
 
 
-def _evaluate_cross_zones(
-    row_zones: list[str],
-    alert_zones_raw: int,
-    log_zone_events: list[dict[str, Any]],
-) -> dict[str, Any]:
-    """For zones_match=cross — was the required zone sequence actually
-    crossed during this alert?
+_NO_TRIGGER_SOURCE = (
+    "The alert does not record its trigger source: look for the camera's "
+    "'Triggered: ...' line in bi_list_log. "
+)
 
-    BI's cross-zone semantics (per manual § Trigger sources and zones):
-    requires the listed zones to be entered in order during the alert.
-    Alert metadata only gives us the final ``zones`` bitmask; the
-    *sequence* lives in the log as ``New trigger source/zones: …``
-    entries. We surface what's available and mark undetermined when
-    the sequence is unreconstructable.
+
+_WAIT_NOTE = (
+    "Settings only. Neither the log nor the alert records whether this wait started, "
+    "when or how it ended, or whether it canceled anything, so whether the rows after "
+    "it ran is unknown from here. `log_cross_reference` lists what was logged and when, "
+    "not which row did it."
+)
+
+
+def _wait_settings(row: dict[str, Any]) -> dict[str, Any]:
+    """What a type=13 row is set to do. It is not given the log or the alert:
+    neither can show what the wait did.
+
+    ``wait_conditions`` [] means a plain timed wait; None means ``mode`` could
+    not be decoded, see ``mode_raw``.
     """
-    if not row_zones:
-        return {"matched": None, "reason": "row has no required zones"}
-    # Decode alert_zones_raw bitmask to letters for comparison.
-    # Bit 0 = A, 1 = B, ... per the existing shaper convention.
-    present_zones: list[str] = []
-    for i, letter in enumerate("ABCDEFGH"):
-        if alert_zones_raw & (1 << i):
-            present_zones.append(letter)
-    all_present = all(z in present_zones for z in row_zones)
-    if not all_present:
-        missing = [z for z in row_zones if z not in present_zones]
-        return {
-            "matched": False,
-            "reason": f"cross-zone requires {row_zones} but alert zones were {present_zones}; missing {missing}",
-            "alert_zones": present_zones,
-            "required_zones_in_order": row_zones,
-        }
-    # All present; sequence check needs log evidence.
-    if not log_zone_events:
-        return {
-            "matched": None,
-            "reason": (
-                "all required zones present in alert, but cross-zone "
-                "ordering can't be confirmed from log (no zone-update "
-                "entries found in window)"
-            ),
-            "alert_zones": present_zones,
-            "required_zones_in_order": row_zones,
-        }
-    # Walk log_zone_events in chronological order, find the required
-    # zones in the listed order. A simplistic check: each required zone
-    # must appear (with the row's letter) at or after the previous one.
-    cursor = 0
-    seen_indices: list[int] = []
-    for i, ev in enumerate(log_zone_events):
-        if cursor >= len(row_zones):
-            break
-        if row_zones[cursor] in ev.get("zones", []):
-            seen_indices.append(i)
-            cursor += 1
-    matched = cursor >= len(row_zones)
     return {
-        "matched": matched,
-        "required_zones_in_order": row_zones,
-        "alert_zones": present_zones,
-        "log_zone_events": log_zone_events,
-        "reason": (
-            "all required zones appeared in order during alert"
-            if matched
-            else f"only {cursor}/{len(row_zones)} required zones appeared in order"
-        ),
-    }
-
-
-def _evaluate_wait_row(
-    row: dict[str, Any],
-    alert_ended: bool | None,
-    retrigger_in_window: bool | None,
-) -> dict[str, Any]:
-    """For type=13 wait rows, judge whether the wait condition was met
-    during this alert.
-
-    Wait-row conditions come from the shaped row's ``continue_when``
-    field — a list emitted by ``shape_actionset`` containing some
-    subset of ``("queues_empty", "no_longer_triggered", "retriggered")``.
-    Empty list means the row waits the full breaktime unconditionally.
-
-    Fallback: if ``continue_when`` is missing (older shaper, or a row
-    where decoding failed), read ``row["raw"]["mode"]`` directly and
-    decode the bitmask here. Schema reference: bit 1 = queues_empty,
-    bit 2 = no_longer_triggered, bit 4 = retriggered.
-    """
-    conditions: list[str] | None = row.get("continue_when")
-    raw_mode = (row.get("raw") or {}).get("mode")
-
-    if conditions is None:
-        # Shaper didn't emit continue_when (older shaper, or non-int
-        # raw mode). Decode here so wait-row evaluation still works.
-        if not isinstance(raw_mode, int):
-            return {
-                "released": None,
-                "reason": (
-                    "wait row missing both shaped 'continue_when' and "
-                    "raw 'mode' fields; cannot evaluate"
-                ),
-            }
-        conditions = []
-        if raw_mode & 1:
-            conditions.append("queues_empty")
-        if raw_mode & 2:
-            conditions.append("no_longer_triggered")
-        if raw_mode & 4:
-            conditions.append("retriggered")
-
-    # Evaluate each condition we can derive.
-    derivations: dict[str, Any] = {}
-    if "queues_empty" in conditions:
-        # Post-hoc, parallel queues are essentially always drained by
-        # the time we analyse. Treat as met.
-        derivations["queues_empty"] = {"met": True, "basis": "post-hoc analysis"}
-    if "no_longer_triggered" in conditions:
-        if alert_ended is True:
-            derivations["no_longer_triggered"] = {
-                "met": True,
-                "basis": (
-                    "a subsequent Triggered (non-Retriggered) entry for "
-                    "this camera appears after the alert timestamp; the "
-                    "prior alert is necessarily over"
-                ),
-            }
-        else:
-            # alert_ended is None — no camera-scoped evidence either way.
-            # Don't claim met=False; the alert may have ended without a
-            # follow-up trigger in our log window. Honest answer is
-            # undetermined.
-            derivations["no_longer_triggered"] = {
-                "met": None,
-                "basis": (
-                    "no camera-scoped end-of-alert evidence in log "
-                    "window; alert may still be active OR may have "
-                    "ended without a follow-up trigger"
-                ),
-            }
-    if "retriggered" in conditions:
-        # If we saw a retrigger in the window we can claim met=True.
-        # If we didn't, we genuinely can't tell — a retrigger outside
-        # the ±2min window would still satisfy BI's wait condition.
-        # Honest answer is "undetermined" rather than a false "no".
-        if retrigger_in_window:
-            derivations["retriggered"] = {
-                "met": True,
-                "basis": "log shows retrigger entry within window",
-            }
-        else:
-            derivations["retriggered"] = {
-                "met": None,
-                "basis": (
-                    "no retrigger found in log window; may have happened "
-                    "outside ±2min — caller should re-query log with a "
-                    "wider window if certainty matters"
-                ),
-            }
-
-    # mode=0 means "no condition bits set" — per the schema reference,
-    # the row waits the full breaktime unconditionally. We have no way
-    # to derive a breaktime-elapsed signal from the ±2min log window, so
-    # the honest answer is undetermined, NOT released. (Without this
-    # guard, all([]) below would return True and falsely report
-    # released.)
-    if not conditions:
-        return {
-            "mode_raw": raw_mode,
-            "wait_conditions": [],
-            "max_wait_ms": row.get("max_wait_ms"),
-            "derivations": {},
-            "released": None,
-            "reason": (
-                "mode=0 — wait runs full breaktime unconditionally; "
-                "breaktime is not derivable from the log window, so "
-                "downstream rows' status is undetermined"
-            ),
-        }
-
-    # The wait releases when ALL of its conditions are met.
-    all_met = all(d.get("met") for d in derivations.values())
-    any_undetermined = any(d.get("met") is None for d in derivations.values())
-
-    if any_undetermined:
-        released: bool | None = None
-        reason = "one or more conditions undetermined; downstream rows' status unknown"
-    elif all_met:
-        released = True
-        reason = "all wait conditions met; downstream rows ran"
-    else:
-        released = False
-        unmet = [k for k, v in derivations.items() if not v.get("met")]
-        reason = f"wait blocked by unmet condition(s): {', '.join(unmet)}"
-
-    return {
-        "mode_raw": raw_mode,
-        "wait_conditions": conditions,
+        "wait_conditions": row.get("continue_when"),
+        "mode_raw": (row.get("raw") or {}).get("mode"),
         "max_wait_ms": row.get("max_wait_ms"),
-        "derivations": derivations,
-        "released": released,
-        "reason": reason,
+        "cancel_previous_actions": bool(row.get("cancel_previous_actions")),
+        "cancel_rest_if_no_longer_triggered": bool(row.get("cancel_if_no_longer_triggered")),
+        "continue_only_if_zone_crossing": row.get("zone_crossing"),
     }
 
 
@@ -507,9 +339,6 @@ def _extract_zone_events(log_entries: list[dict[str, Any]], camera: str) -> list
 def _build_row_explanation(
     row: dict[str, Any],
     alert_facts: dict[str, Any],
-    log_zone_events: list[dict[str, Any]],
-    alert_ended: bool | None,
-    retrigger_in_window: bool | None,
 ) -> dict[str, Any]:
     """Produce one explanation entry for one action row."""
     kind = row.get("type", "unknown")
@@ -538,12 +367,10 @@ def _build_row_explanation(
         out["reason"] = "row is disabled (enabled=false)"
         return out
 
-    # Wait-row handling — emits WAIT_GATE verdict; the caller uses its
-    # released field when judging downstream rows.
     if kind == "wait":
-        wait_info = _evaluate_wait_row(row, alert_ended, retrigger_in_window)
-        out["verdict"] = "WAIT_GATE"
-        out["wait"] = wait_info
+        out["verdict"] = None
+        out["verdict_note"] = _WAIT_NOTE
+        out["wait"] = _wait_settings(row)
         return out
 
     # Complex-predicate verdicts (compound + threshold) for object/skip
@@ -555,6 +382,7 @@ def _build_row_explanation(
         raw.get("trig_object"),
         alert_facts["memo_objects"],
         alert_facts.get("preset_at_trigger"),
+        alert_facts.get("plate"),
     )
     if obj_eval:
         complex_findings.append(obj_eval)
@@ -563,19 +391,12 @@ def _build_row_explanation(
         raw.get("trig_skip"),
         alert_facts["memo_objects"],
         alert_facts.get("preset_at_trigger"),
+        alert_facts.get("plate"),
     )
     if skip_eval:
         complex_findings.append(skip_eval)
     if complex_findings:
         out["complex_predicate_evaluations"] = complex_findings
-
-    # Cross-zone evaluation when row uses zones_match=cross.
-    if filters.get("zones_match") == "cross" and filters.get("zones"):
-        out["cross_zone_evaluation"] = _evaluate_cross_zones(
-            filters["zones"],
-            alert_facts.get("zones_raw", 0),
-            log_zone_events,
-        )
 
     # Verdict is left as None when only simple-filter data is in play —
     # the agent reads `filters` and `alert.memo`/`profile`/etc. to
@@ -584,10 +405,9 @@ def _build_row_explanation(
     out["verdict"] = None
     out["verdict_note"] = (
         "Simple-filter verdict left to caller. Compare alert facts in "
-        "the envelope (memo, profile_at_trigger, zones, trigger_source) "
-        "against this row's `filters` block. Comparator verdicts for "
-        "complex cases are under `complex_predicate_evaluations`, "
-        "`cross_zone_evaluation`, and (for wait rows) `wait`."
+        "the envelope (memo, plate, profile_at_trigger, zones_raw) "
+        "against this row's `filters` block. " + _NO_TRIGGER_SOURCE + "Comparator verdicts for "
+        "complex cases are under `complex_predicate_evaluations`."
     )
     return out
 
@@ -601,10 +421,12 @@ def _build_alert_facts(
     memo = clip_info.get("memo")
     return {
         "path": clip_info.get("path"),
+        **({"clip": clip_info["clip"]} if "clip" in clip_info else {}),
         "camera": clip_info.get("camera"),
         "date": clip_info.get("date"),
         "memo": memo,
         "memo_objects": _parse_memo_objects(memo),
+        **({"plate": clip_info["plate"]} if "plate" in clip_info else {}),
         "zones_raw": clip_info.get("zones", 0),
         "profile_at_trigger": clip_info.get("camprofile"),
         "preset_at_trigger": clip_info.get("campreset"),
@@ -633,19 +455,32 @@ def _repeated_later(log_raw: Any, camera: str, after: int) -> list[dict[str, Any
     return out
 
 
-def _has_retrigger(log_entries: list[dict[str, Any]], camera: str, alert_ts: int) -> bool:
-    """Did a 'Retriggered' line for this camera appear after the alert?
+def _has_retrigger(log_raw: Any, camera: str, alert_ts: int) -> bool | None:
+    """Did this camera retrigger during the alert, within the log window?
 
-    The window opens before the alert, so an earlier alert's retrigger
-    must not count for this one.
+    None when the raw log can't tell. Blue Iris sums repeats into one line dated
+    by the last, so a line after the window may stand for one inside it, and a new
+    trigger that came first, also one summed into a later line, may own the retrigger.
     """
-    for e in log_entries:
-        d = e.get("_epoch")
+    retriggers: list[float] = []
+    triggers: list[tuple[float, bool]] = []
+    for e in log_raw if isinstance(log_raw, list) else []:
+        if not isinstance(e, dict) or e.get("obj") != camera:
+            continue
+        d, msg = e.get("date"), str(e.get("msg", ""))
         if not isinstance(d, (int, float)) or d <= alert_ts:
             continue
-        if e.get("obj") == camera and str(e.get("msg", "")).startswith("Retriggered"):
-            return True
-    return False
+        summed = str(e.get("count") or 1) != "1"
+        if msg.startswith("Triggered"):
+            triggers.append((d, summed))
+        elif msg.startswith("Retriggered") and (summed or d <= alert_ts + _LOG_WINDOW_SEC):
+            retriggers.append(d)
+    if not retriggers:
+        return False
+    first = min(retriggers)
+    if first > alert_ts + _LOG_WINDOW_SEC or any(d < first or summed for d, summed in triggers):
+        return None
+    return True
 
 
 def _alert_appears_ended(
@@ -665,9 +500,7 @@ def _alert_appears_ended(
     Earlier versions returned True any time *any* log line appeared
     after the alert ts. On a busy install (multiple cameras logging
     constantly) that's almost always true regardless of whether the
-    target alert had ended, biasing wait-row "untriggered" evaluation
-    toward false positives. Caller treats None as undetermined and
-    surfaces that uncertainty in the wait-row verdict.
+    target alert had ended.
     """
     for e in log_entries:
         d = e.get("_epoch")
@@ -708,7 +541,7 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
     #    preset, zones, memo at trigger time — the source of truth for
     #    what the alert "looked like" to BI.
     clip_raw = client.call("clipstats", path=path)
-    clip_info = shapers.shape_clip_info(clip_raw)
+    clip_info = shapers.shape_clip_info(clip_raw, path)
     if not clip_info or "camera" not in clip_info:
         raise BiBadRequest(
             f"bi_explain_alert_chain: clip-info lookup for path={path!r} "
@@ -725,10 +558,10 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
     # Guard against clip-path-instead-of-alert-path. BI's clipstats
     # accepts both; a clip path would make the tool silently analyze the
     # wrong epoch and report "everything's normal" — strictly worse than
-    # an error. A recorded alert has a non-zero alert length, and an
-    # AI-confirmed one has a memo; a clip has neither. A still-only `.jpg`
-    # alert (camera not recording in the active profile, no AI) has
-    # neither too, so for that ambiguous case ask the Alerts list itself:
+    # an error. A recorded alert has a non-zero alert length; a clip does
+    # not. A memo proves nothing: recordings can be given one too. A
+    # still-only `.jpg` alert (camera not recording in the active profile)
+    # has no length either, so without one ask the Alerts list itself:
     # an alert's path is listed by alertlist at its own `date`, a clip's
     # never is (live-verified 2026-10-19 on 3 cameras). ``filetype``'s
     # "... Alerts" suffix can't decide it — that token is the folder's
@@ -741,7 +574,7 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
             "bi_explain_alert_chain: couldn't determine alert epoch from "
             "clipstats response. Pass a more recent alert path."
         )
-    is_alert = bool(clip_info.get("alertmsec") or clip_info.get("memo"))
+    is_alert = bool(clip_info.get("alertmsec"))
     if not is_alert:
         listed = client.call(
             "alertlist",
@@ -763,7 +596,7 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
     if not is_alert:
         raise BiBadRequest(
             f"bi_explain_alert_chain: path {path!r} resolved to a clip-"
-            f"level record (alertmsec=0, no memo, not in the Alerts list), "
+            f"level record (alertmsec=0, not in the Alerts list), "
             f"not an alert. From "
             f"bi_list_alerts, pass the alert's `path` field (e.g. the "
             f"alert id), NOT the alert's `clip` field (the parent clip). "
@@ -848,6 +681,7 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
             "alert_epoch": alert_ts,
             "window_sec": _LOG_WINDOW_SEC,
             "clipstats_raw": clip_raw,
+            "synced_with": shapers.synced_with(parsed, camera),
             "actionset_parsed": parsed,
             "actionset_mtime_age_days": age_days,
             "log_raw_window": log_raw_window,
@@ -908,11 +742,7 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
         )
 
     zone_events = _extract_zone_events(log_window, camera)
-    retrigger_in_window: bool | None = _has_retrigger(log_window, camera, int(alert_ts))
-    if not retrigger_in_window and any(
-        str(e.get("msg", "")).startswith("Retriggered") for e in later_raw
-    ):
-        retrigger_in_window = None  # may be folded into that later line
+    retrigger_in_window = _has_retrigger(log_raw, camera, int(alert_ts))
     alert_ended = _alert_appears_ended(log_window, camera, int(alert_ts))
 
     # Strip the internal _epoch helper from anything we'd surface (not
@@ -926,9 +756,7 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
     on_trigger_block = shaped_actions.get("on_trigger") or {}
     for row in on_trigger_block.get("actions", []):
         rows_out.append(
-            _build_row_explanation(
-                row, alert_facts, zone_events, alert_ended, retrigger_in_window
-            )
+            _build_row_explanation(row, alert_facts)
         )
 
     return {
@@ -939,6 +767,7 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
             "enabled": on_trigger_block.get("enabled"),
             "row_count": len(rows_out),
             "hook": "on_trigger",
+            **{k: v for k, v in shaped_actions["meta"].items() if k == "rows_may_not_run"},
         },
         "log_cross_reference": {
             "window_sec": _LOG_WINDOW_SEC,
@@ -953,18 +782,21 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
         "guidance": (
             "Each row's `filters` block lists the simple criteria (objects, "
             "profiles, zones, trigger sources). Compare them against `alert` "
-            "to decide FIRED vs SUPPRESSED for the simple cases. Where this "
-            "tool emits a verdict (UNKNOWN, SUPPRESSED-on-disabled, "
-            "WAIT_GATE) or evaluations (complex_predicate_evaluations, "
-            "cross_zone_evaluation), those cover cases where caller "
-            "reasoning is error-prone. Cross-check against "
+            "to decide FIRED vs SUPPRESSED for the simple cases. "
+            + _NO_TRIGGER_SOURCE + "Where this "
+            "tool emits a verdict (UNKNOWN, SUPPRESSED-on-disabled) "
+            "or complex_predicate_evaluations, those cover "
+            "cases where caller reasoning is error-prone. A wait row lists its "
+            "settings under `wait`; whether it let the rows after it run is not "
+            "known. Cross-check against "
             "`log_cross_reference.observed_actions` to confirm what BI "
-            "actually did. If `actionset_meta.enabled` is false the whole "
-            "On Trigger set is switched off, so no row runs. Blue Iris sums "
+            "actually did. `actionset_meta.rows_may_not_run`, when present, says "
+            "why the rows may not be in use. Blue Iris sums "
             "repeated log lines under their last date, so anything listed in "
             "`repeated_lines_dated_later` may also have happened at this alert: "
             "its absence from `observed_actions` or `zone_events` proves nothing. "
-            "`retrigger_in_window` is null when that leaves it unknown."
+            "`retrigger_in_window` is null when that leaves it unknown, or when a new "
+            "trigger came before the retrigger."
         ),
     }
 
@@ -977,11 +809,12 @@ def register() -> None:
             "**Use after `bi_list_alerts`** to decode what actions fired on "
             "a specific alert. Pass the alert's `path` from that response. "
             "Explain a specific alert's action chain. Given (camera, "
-            "alert_path), returns the alert's facts (memo, profile/preset "
-            "at trigger, zones), each action row with its decoded filters, "
+            "alert_path), returns the alert's facts (memo, license plate, "
+            "profile/preset at trigger, zones), each action row with its decoded filters, "
             "comparator verdicts for the cases that need them (compound "
             "predicates like 'car+licenseplate', confidence thresholds "
-            "like 'person:80', cross-zone sequencing, wait-row gating), "
+            "like 'person:80'), the settings of wait rows (not whether they "
+            "let later rows run), "
             "and a ±2-minute log cross-reference of what BI actually did "
             "(MQTT publishes, email/SMS/FTP results, AI cancellations). "
             "Simple filter matches (object-in-list, profile, source bit) "

@@ -35,6 +35,7 @@ def _tool_get_reg(client: BiClients, args: dict) -> Any:
         return {
             "camera": short,
             "mtime_age_days": age_days,
+            "synced_with": shapers.synced_with(parsed, short, whole),
             "data": parsed,
         }
     return shapers.shape_reg(
@@ -59,8 +60,8 @@ def register() -> None:
             "(PTZ\\Presets\\<n>\\noalerts), ONVIF event handlers (camevents\\<n>), "
             "and alert action definitions (Alerts\\OnTrigger). Optional 'key_path' "
             "limits the response to that subtree (e.g. 'AI\\\\3' for profile 3 "
-            "AI config). A '_synced_with' on a section means its own values are not in use: "
-            "read the profile or camera it names. Returns staleness warning if the .reg file is >7 days old. "
+            "AI config). A '_synced_with' on a section means its own values are not, or may not be, in use: "
+            "read the profile or camera it names (raw=true lists them under 'synced_with'). Returns staleness warning if the .reg file is >7 days old. "
             "Passwords, service keys, web headers, program arguments and all of an http(s) web action but "
             "its host show as '(hidden #tag)', also with raw=true: see them in Blue Iris."
         ),
