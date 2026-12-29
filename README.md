@@ -233,6 +233,8 @@ bi-mcp-server bi_list_cameras
 bi-mcp-server bi_get_camera_config --short=SecCam_3
 ```
 
+The exit code is 0 on success and non-zero on an error or when the result says `ok: false` or `verified: false` (also what polling a finished export returns).
+
 And for poking at tool schemas interactively, the MCP Inspector opens a
 browser UI:
 

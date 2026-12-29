@@ -3,7 +3,7 @@
 bi_audit_actions walks every camera's .reg export, runs each through
 shape_actionset, then groups action rows into cohorts by a structural
 signature (action type + description + a type-specific discriminator like
-the PTZ ``command`` int or the ``<CAM>``-templated MQTT path). Within each
+the PTZ preset or the ``<CAM>``-templated MQTT path). Within each
 cohort it computes the modal value of every leaf field and reports rows
 whose value differs as ``outliers``.
 
@@ -80,6 +80,14 @@ _SOFT_KIND_KEY: dict[str, tuple[str, ...]] = {
 _camera_short_token = reg_mod.camera_short_token
 
 
+def _command_key(row: dict[str, Any]) -> tuple:
+    """What a do_command row sends: the decoded name, plus the PTZ preset or
+    action set it names, which the shaper keeps under a key of its own."""
+    slot = tuple((k, row[k]) for k in ("preset", "set") if k in row)
+    command = ("command", row.get("command"))
+    return (command, *slot) if slot else command
+
+
 def _path_template(row: dict[str, Any], short: str) -> Any:
     """What identifies a web action across cameras: its address. For http(s) that
     leaves out the query's tag, so a camera with an old key there stays with its
@@ -103,7 +111,7 @@ def _soft_signature(
     """
     kind = row.get("type", "unknown")
     if kind == "do_command":
-        return (hook_name, kind, ("command", row.get("command")))
+        return (hook_name, kind, _command_key(row))
     if kind == "web_or_mqtt":
         templated = _path_template(row, short)
         return (hook_name, kind, ("path_template", templated))
@@ -135,7 +143,7 @@ def _row_signature(row: dict[str, Any], short: str, hook_name: str) -> tuple:
     kind = row.get("type", "unknown")
     desc = (row.get("description") or "").strip().lower()
     if kind == "do_command":
-        return (hook_name, kind, desc, ("command", row.get("command")))
+        return (hook_name, kind, desc, _command_key(row))
     if kind == "web_or_mqtt":
         templated = _path_template(row, short)
         return (hook_name, kind, desc, ("path_template", templated))
@@ -495,10 +503,11 @@ def _attach_cohort_match_hints(
                     last = soft[-1]
                     # Two possible shapes:
                     #   bare pair:      ("field", value)           — used by
-                    #                    structured kinds (do_command,
-                    #                    web_or_mqtt).
+                    #                    structured kinds (do_command
+                    #                    without a slot, web_or_mqtt).
                     #   tuple of pairs: (("field", value), ...)    — used by
-                    #                    _SOFT_KIND_KEY kinds.
+                    #                    _SOFT_KIND_KEY kinds and
+                    #                    do_command with a slot.
                     # Discriminate purely by the first element's type: a
                     # bare pair starts with a string, a tuple-of-pairs
                     # starts with a tuple. This is independent of the

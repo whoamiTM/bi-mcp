@@ -3,7 +3,7 @@
 Given a live alert from ``bi_list_alerts``, walks the camera's decoded
 action set (via ``shape_actionset``) and emits per-row evidence:
 
-- The alert's facts (memo, zones, profile-at-trigger, preset-at-trigger) — pulled from ``bi_get_clip_info``.
+- The alert's facts (memo, license plate, zones, profile-at-trigger, preset-at-trigger) — pulled from ``bi_get_clip_info``.
 - Each row's decoded filter block, presented as raw facts the caller
   can compare against alert facts. Simple filters (object-in-list,
   profile-membership, zone-presence, source-bit) are left for the agent
@@ -123,6 +123,7 @@ def _evaluate_compound_predicate(
     pred: str,
     memo_objects: dict[str, int | None],
     active_preset: int | None,
+    plate: Any = None,
 ) -> dict[str, Any]:
     """Evaluate one compound predicate term against the alert.
 
@@ -178,8 +179,11 @@ def _evaluate_compound_predicate(
                 "memo_confidence_pct": memo_objects.get(obj),
                 "matched": present,
             }
+            # The plate has its own field, which carries no confidence.
+            if plate and obj == str(plate).strip().lower():
+                comp["matched_plate"] = comp["matched"] = True
             components.append(comp)
-            matched = present
+            matched = comp["matched"]
         if not matched:
             all_matched = False
 
@@ -241,6 +245,7 @@ def _evaluate_object_filter(
     raw_value: str | None,
     memo_objects: dict[str, int | None],
     active_preset: int | None,
+    plate: Any = None,
 ) -> dict[str, Any] | None:
     """For trig_object / trig_skip — break the comma-list into terms and
     return a comparator verdict ONLY for terms that need one (compound
@@ -254,7 +259,7 @@ def _evaluate_object_filter(
     for term in terms:
         if "+" in term or ":" in term:
             complex_results.append(
-                _evaluate_compound_predicate(term, memo_objects, active_preset)
+                _evaluate_compound_predicate(term, memo_objects, active_preset, plate)
             )
     if not complex_results:
         return None
@@ -265,7 +270,7 @@ def _evaluate_object_filter(
             "Verdicts here cover compound (X+Y) and threshold (X:80) "
             "predicates only. Bare-name terms are listed in "
             "filters.objects/filters.skip — match them against alert.memo "
-            "directly."
+            "and alert.plate directly."
         ),
     }
 
@@ -377,6 +382,7 @@ def _build_row_explanation(
         raw.get("trig_object"),
         alert_facts["memo_objects"],
         alert_facts.get("preset_at_trigger"),
+        alert_facts.get("plate"),
     )
     if obj_eval:
         complex_findings.append(obj_eval)
@@ -385,6 +391,7 @@ def _build_row_explanation(
         raw.get("trig_skip"),
         alert_facts["memo_objects"],
         alert_facts.get("preset_at_trigger"),
+        alert_facts.get("plate"),
     )
     if skip_eval:
         complex_findings.append(skip_eval)
@@ -398,7 +405,7 @@ def _build_row_explanation(
     out["verdict"] = None
     out["verdict_note"] = (
         "Simple-filter verdict left to caller. Compare alert facts in "
-        "the envelope (memo, profile_at_trigger, zones_raw) "
+        "the envelope (memo, plate, profile_at_trigger, zones_raw) "
         "against this row's `filters` block. " + _NO_TRIGGER_SOURCE + "Comparator verdicts for "
         "complex cases are under `complex_predicate_evaluations`."
     )
@@ -419,6 +426,7 @@ def _build_alert_facts(
         "date": clip_info.get("date"),
         "memo": memo,
         "memo_objects": _parse_memo_objects(memo),
+        **({"plate": clip_info["plate"]} if "plate" in clip_info else {}),
         "zones_raw": clip_info.get("zones", 0),
         "profile_at_trigger": clip_info.get("camprofile"),
         "preset_at_trigger": clip_info.get("campreset"),
@@ -550,10 +558,10 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
     # Guard against clip-path-instead-of-alert-path. BI's clipstats
     # accepts both; a clip path would make the tool silently analyze the
     # wrong epoch and report "everything's normal" — strictly worse than
-    # an error. A recorded alert has a non-zero alert length, and an
-    # AI-confirmed one has a memo; a clip has neither. A still-only `.jpg`
-    # alert (camera not recording in the active profile, no AI) has
-    # neither too, so for that ambiguous case ask the Alerts list itself:
+    # an error. A recorded alert has a non-zero alert length; a clip does
+    # not. A memo proves nothing: recordings can be given one too. A
+    # still-only `.jpg` alert (camera not recording in the active profile)
+    # has no length either, so without one ask the Alerts list itself:
     # an alert's path is listed by alertlist at its own `date`, a clip's
     # never is (live-verified 2026-10-19 on 3 cameras). ``filetype``'s
     # "... Alerts" suffix can't decide it — that token is the folder's
@@ -566,7 +574,7 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
             "bi_explain_alert_chain: couldn't determine alert epoch from "
             "clipstats response. Pass a more recent alert path."
         )
-    is_alert = bool(clip_info.get("alertmsec") or clip_info.get("memo"))
+    is_alert = bool(clip_info.get("alertmsec"))
     if not is_alert:
         listed = client.call(
             "alertlist",
@@ -588,7 +596,7 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
     if not is_alert:
         raise BiBadRequest(
             f"bi_explain_alert_chain: path {path!r} resolved to a clip-"
-            f"level record (alertmsec=0, no memo, not in the Alerts list), "
+            f"level record (alertmsec=0, not in the Alerts list), "
             f"not an alert. From "
             f"bi_list_alerts, pass the alert's `path` field (e.g. the "
             f"alert id), NOT the alert's `clip` field (the parent clip). "
@@ -801,8 +809,8 @@ def register() -> None:
             "**Use after `bi_list_alerts`** to decode what actions fired on "
             "a specific alert. Pass the alert's `path` from that response. "
             "Explain a specific alert's action chain. Given (camera, "
-            "alert_path), returns the alert's facts (memo, profile/preset "
-            "at trigger, zones), each action row with its decoded filters, "
+            "alert_path), returns the alert's facts (memo, license plate, "
+            "profile/preset at trigger, zones), each action row with its decoded filters, "
             "comparator verdicts for the cases that need them (compound "
             "predicates like 'car+licenseplate', confidence thresholds "
             "like 'person:80'), the settings of wait rows (not whether they "

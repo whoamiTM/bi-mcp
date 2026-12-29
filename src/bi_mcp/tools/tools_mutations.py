@@ -2184,8 +2184,9 @@ def register() -> None:
             "the change actually landed. Same-profile calls (profile==current) "
             "are refused because BI interprets them as 'engage hold' (use -1 "
             "explicitly for that). Returns {ok, verified, profile, lock, "
-            "previous_profile, previous_lock}. The profile can be set back; a schedule "
-            "hold (lock=1) can't be restored here, so if one is on, ask the user first. "
+            "previous_profile, previous_lock}. The profile can be set back; the schedule "
+            "state can't: from run (lock=0) or hold (lock=1), switching ends on temporary "
+            "(lock=2). If a hold is on, ask the user first. "
             + _WRITE_CONTRACT
             + "REVERT BEFORE TURN END unless the user asked for a persistent change. Requires "
             "BI_MCP_ALLOW_MUTATIONS=1."

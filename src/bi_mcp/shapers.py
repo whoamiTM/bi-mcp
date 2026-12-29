@@ -63,7 +63,7 @@ def shape_session_info(login_data: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(login_data, dict):
         return {"raw": login_data}
     keep = (
-        "system name", "version", "license", "support", "tzone",
+        "system name", "version", "support", "tzone",
         "admin", "changeprofile", "ptz", "audio", "clips", "clipcreate",
         "dio", "timelimits",
         "profiles", "schedules", "streams",
