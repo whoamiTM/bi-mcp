@@ -358,8 +358,8 @@ def _evaluate_wait_row(
             derivations["retriggered"] = {
                 "met": None,
                 "basis": (
-                    "no retrigger found in log window; may have happened "
-                    "outside ±2min — caller should re-query log with a "
+                    "no retrigger that is surely this alert's in the log window; "
+                    "one may have happened outside ±2min — re-query the log with a "
                     "wider window if certainty matters"
                 ),
             }
@@ -572,19 +572,24 @@ def _repeated_later(log_raw: Any, camera: str, after: int) -> list[dict[str, Any
     return out
 
 
-def _has_retrigger(log_entries: list[dict[str, Any]], camera: str, alert_ts: int) -> bool:
+def _has_retrigger(log_entries: list[dict[str, Any]], camera: str, alert_ts: int) -> bool | None:
     """Did a 'Retriggered' line for this camera appear after the alert?
+    None if only after a new trigger: then it may belong to that one.
 
     The window opens before the alert, so an earlier alert's retrigger
     must not count for this one.
     """
+    seen: dict[str, float] = {}
     for e in log_entries:
         d = e.get("_epoch")
-        if not isinstance(d, (int, float)) or d <= alert_ts:
+        if not isinstance(d, (int, float)) or d <= alert_ts or e.get("obj") != camera:
             continue
-        if e.get("obj") == camera and str(e.get("msg", "")).startswith("Retriggered"):
-            return True
-    return False
+        for word in ("Retriggered", "Triggered"):
+            if str(e.get("msg", "")).startswith(word):
+                seen[word] = min(d, seen.get(word, d))
+    if "Retriggered" not in seen:
+        return False
+    return True if seen["Retriggered"] <= seen.get("Triggered", seen["Retriggered"]) else None
 
 
 def _alert_appears_ended(
@@ -787,6 +792,7 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
             "alert_epoch": alert_ts,
             "window_sec": _LOG_WINDOW_SEC,
             "clipstats_raw": clip_raw,
+            "synced_with": shapers.synced_with(parsed, camera),
             "actionset_parsed": parsed,
             "actionset_mtime_age_days": age_days,
             "log_raw_window": log_raw_window,
@@ -904,7 +910,8 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
             "repeated log lines under their last date, so anything listed in "
             "`repeated_lines_dated_later` may also have happened at this alert: "
             "its absence from `observed_actions` or `zone_events` proves nothing. "
-            "`retrigger_in_window` is null when that leaves it unknown."
+            "`retrigger_in_window` is null when that leaves it unknown, or when a new "
+            "trigger came before the retrigger."
         ),
     }
 

@@ -70,7 +70,7 @@ already hold a camera roster; otherwise call `bi_list_cameras` once and reuse th
 | `bi_trigger_camera`     | `trigger`    |   ✓    |     ✓     | Fire a synthetic motion trigger                                |
 | `bi_set_ptz_preset`     | `ptz` (cmd)  |        |     ✓     | Recall a PTZ preset (1-20)                                     |
 | `bi_set_profile`        | `status` set |   ✓    |     ✓     | Switch active profile                                          |
-| `bi_export_clip`        | `export`     |   ✓    |     ✓     | Async MP4/AVI/WMV export from a clip range (modes: create / status / list). Requires BI user `clipcreate=true` |
+| `bi_export_clip`        | `export`     |        |     ✓     | Async MP4/AVI/WMV export from a clip range (modes: create / status / list). Requires BI user `clipcreate=true` |
 | `bi_update_record`      | `update`     |        |     ✓     | Set memo (≤35 chars) and/or flag bits (flagged/protected/archive/export_flag) on one alert or clip @record. Read-before-write captures previous_memo + previous_flags |
 | `bi_set_camera`         | `camconfig`  |   ✓    |     ✓     | 9 ops: hide, enable, audio, output, manrec, pause, profile+lock, reset (stream reload), reboot. All verify post-write; reset/reboot have extended verify windows. |
 

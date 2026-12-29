@@ -256,9 +256,10 @@ the Claude config above sets them, so you don't need a separate file.
 | `BI_MCP_ALLOW_MUTATIONS` | no | Set to `1` to enable the 6 control tools |
 | `BI_MCP_DEBUG` | no | Set to `1` to log to stderr and a rotating file |
 
-You can also put these in a `.env` file in the directory you launch the
-server from, which is handy for the CLI smoke tests. The `.env.example`
-file in this repo shows the format.
+If you run from a clone of this repo, you can put these in a `.env` file at its
+root instead; `.env.example` shows the format. An installed copy (pipx, uvx, pip)
+does not read a `.env` from the folder you launch it in: use the MCP config `env`
+block, or environment variables in your shell.
 
 ### For contributors (editing the source)
 
@@ -323,7 +324,7 @@ mutation-safety rules, see [AGENTS.md](AGENTS.md).
 | `bi_trigger_camera` | `trigger` | ✓ | ✓ | Fire a synthetic motion trigger (mutations flag). |
 | `bi_set_ptz_preset` | `ptz` (cmd) | | ✓ | Recall a PTZ preset 1-20 (mutations flag). |
 | `bi_set_profile` | `status` (set) | ✓ | ✓ | Switch active profile (mutations flag). |
-| `bi_export_clip` | `export` | ✓ | ✓ | Async MP4/AVI/WMV export from a clip range (modes: create / status / list). Requires BI user `clipcreate=true`. |
+| `bi_export_clip` | `export` | | ✓ | Async MP4/AVI/WMV export from a clip range (modes: create / status / list). Requires BI user `clipcreate=true`. |
 | `bi_update_record` | `update` | | ✓ | Set memo (≤35 chars) and/or flag bits on one alert or clip @record. Keeps `flagged` on a memo write unless you set it or pass `preserve_flagged=false`. |
 | `bi_set_camera` | `camconfig` | ✓ | ✓ | 9 ops: hide, enable, audio, output, manrec, pause, profile+lock, reset, reboot. All verify post-write. |
 

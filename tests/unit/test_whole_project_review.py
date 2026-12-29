@@ -751,3 +751,29 @@ def test_login_refusal_has_no_session_token(monkeypatch):
     with pytest.raises(BiAuthFailed) as e:
         c.ensure_login()
     assert str(e.value) == "Blue Iris rejected login: bad session (hidden)"
+
+
+def test_raw_explanation_marks_a_copied_alerts_page(monkeypatch):
+    out = _explain(monkeypatch, header={"enabled": 1}, log=[], page={"sync": 1, "camsync": "b"}, raw=True)
+    assert out["synced_with"]["Alerts\\OnTrigger\\0"].startswith("b ")
+
+
+def test_alert_image_of_a_group_is_refused():
+    """A group's newest alert came back labelled with the group's name."""
+    client = MagicMock()
+    client.call.return_value = [{"camera": "CamB", "path": "@1.bvr", "date": 5}]
+    with pytest.raises(BiBadRequest) as e:
+        tools_alert_image._tool_get_alert_image(client, {"camera": "Outdoor"})
+    assert str(e.value) == (
+        "'Outdoor' is a group: its latest alert is from 'CamB'. Pass one camera's short name."
+    )
+    client.get_bytes.assert_not_called()
+
+
+@pytest.mark.parametrize(("new_trigger", "expected"), [(20, None), (60, True), (None, True)])
+def test_retrigger_of_a_later_trigger_is_not_this_alerts(monkeypatch, new_trigger, expected):
+    log = [{"date": 40, "obj": "a", "level": 3, "msg": "Retriggered: Motion_A"}]
+    if new_trigger:
+        log.append({"date": new_trigger, "obj": "a", "level": 3, "msg": "Triggered: Motion_A"})
+    out = _explain(monkeypatch, header={"enabled": 1}, log=log)["log_cross_reference"]
+    assert out["retrigger_in_window"] is expected
