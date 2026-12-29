@@ -153,9 +153,7 @@ def test_walk_allows_normal_depth_and_size() -> None:
     assert result == {"k0\\k1\\k2\\k3\\k4\\k5": {"v": 1}}
 
 
-def test_parse_hive_key_budget_is_shared_across_subtrees(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_walk_hive_key_budget_is_shared_across_subtrees() -> None:
     """The key-count budget must persist across every top-level subtree
     in a full-hive parse — not reset per call. Otherwise a hive with N
     top-level subkeys can do N × _MAX_HIVE_KEYS work before tripping the
@@ -163,7 +161,7 @@ def test_parse_hive_key_budget_is_shared_across_subtrees(
 
     Build a fake hive with two top-level subtrees, each below
     _MAX_HIVE_KEYS individually but together exceeding it. Confirm
-    _parse_hive raises BiError rather than completing the parse.
+    _walk_hive raises BiError rather than completing the parse.
     """
     from bi_mcp import reg as reg_mod
 
@@ -177,15 +175,11 @@ def test_parse_hive_key_budget_is_shared_across_subtrees(
     root = _FakeKey("ROOT", subkeys=[subtree_a, subtree_b])
 
     class _FakeRegistry:
-        def __init__(self, path: str) -> None:  # noqa: ARG002
-            pass
-
         def root(self) -> _FakeKey:
             return root
 
-    monkeypatch.setattr(reg_mod.Registry, "Registry", _FakeRegistry)
     with pytest.raises(BiError, match="more than 100000 keys"):
-        reg_mod._parse_hive(Path("/unused"), key_path=None)
+        reg_mod._walk_hive(_FakeRegistry(), None, "cam")
 
 
 

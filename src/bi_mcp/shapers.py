@@ -778,7 +778,7 @@ def shape_camera_set_result(
 
 # Per-profile pages where BI exposes the "Sync this profile with profile 1"
 # checkbox at the top of the tab. When that box is checked, BI either omits
-# the `<Page>\<N>` subkey entirely OR writes it with `sync: 1, camsync: ""`
+# the `<Page>\<N>` subkey entirely OR writes it with `sync: 1`
 # — in both cases the live config for profile N is whatever `<Page>\1` (or
 # `<Page>` with no number, for Motion's off-by-one quirk) contains.
 #
@@ -786,7 +786,10 @@ def shape_camera_set_result(
 # become the live config for profile N.
 #
 # Cross-camera sync (a different mechanism) lives on profile 1 with
-# `camsync: "<other_cam>"`; that is NOT a passthrough and is not flagged.
+# `camsync: "<other_cam>"`; the live config is then the other camera's, for the
+# profile in question.
+# Any other profile can only copy profile 1 (manual § Configuration
+# Synchronization), so a camera name left in its `camsync` means nothing.
 #
 # Motion uses an off-by-one numbering quirk ("legacy reasons", per
 # reg.py docstring): `Motion` (no number) is profile 1, `Motion\1` is
@@ -802,8 +805,7 @@ _PROFILE_SYNC_MIN_N: dict[str, int] = {
 
 def _is_profile_sync_passthrough(key: str, val: Any) -> bool:
     """Return True iff `<key, val>` represents a sync-with-profile-1
-    passthrough (profile >= 2 under a per-profile page, with `sync == 1`
-    and empty `camsync`).
+    passthrough (profile >= 2 under a per-profile page, with `sync == 1`).
 
     See `_annotate_profile_sync_passthroughs` for the encoding context.
     """
@@ -819,31 +821,57 @@ def _is_profile_sync_passthrough(key: str, val: Any) -> bool:
         return False
     if int(tail) < _PROFILE_SYNC_MIN_N.get(page, 2):
         return False
-    return val.get("sync") == 1 and val.get("camsync", "") == ""
+    return val.get("sync") == 1
 
 
-def _annotate_profile_sync_passthroughs(parsed: dict[str, Any]) -> dict[str, Any]:
-    """Return a new outer dict where passthrough subkey values are
-    shallow-copied with `_synced_with: "profile_1"` added. Non-passthrough
-    values are reused by reference — the input dict and its inner dicts
-    are NOT mutated, so callers can safely reuse `parsed` afterward.
+def _profile_1_page(key: str) -> str:
+    """The key that holds profile 1's settings for the page ``key`` is on."""
+    page = key.split("\\")[0]
+    return page if page == "Motion" else f"{page}\\1"
 
-    A passthrough is identified by `sync == 1` AND empty `camsync` on a
-    profile-N subkey for N >= 2 (where Motion's off-by-one quirk means
-    N >= 1 under the `Motion` page). The real config for these profiles
-    lives in `<Page>\\1` (or in `Motion` with no number, for the Motion
-    quirk). Subkeys ABSENT from the hive are also passthroughs (BI's
-    default state for new profiles), but we can't annotate what isn't
-    there.
+
+def _copied_camera(profile_1: Any, camera_short: str) -> str | None:
+    """The camera that profile 1 copies on this page, if it copies one."""
+    if not isinstance(profile_1, dict) or profile_1.get("sync") != 1:
+        return None
+    peer = str(profile_1.get("camsync") or "")
+    return peer if peer and peer.casefold() != camera_short.casefold() else None
+
+
+def _annotate_profile_sync_passthroughs(
+    parsed: dict[str, Any],
+    camera_short: str = "",
+    whole: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return a new outer dict where the subkeys whose own values are not in use
+    are shallow-copied with ``_synced_with`` added: where the live ones are. Other
+    values are reused by reference — the input dict and its inner dicts are NOT
+    mutated, so callers can safely reuse `parsed` afterward.
+
+    Two kinds of sync (manual § Configuration Synchronization):
+      * A profile other than 1 with ``sync == 1`` copies profile 1:
+        ``"profile_1"``. (In Motion's off-by-one, that is `Motion\\1` and up.)
+      * Profile 1 with ``sync == 1`` and a ``camsync`` copies that camera. Then it
+        and every profile that copies it use the OTHER camera's settings for the
+        same profile, so the label names the camera.
+
+    ``whole`` is the whole hive when ``parsed`` is a part of it: what is copied is
+    up to profile 1's page. If the hive has no such page, that is Blue Iris's
+    default: it copies no camera. Profiles absent from the hive also
+    copy profile 1, but we can't annotate what isn't there.
     """
+    pages = parsed if whole is None else whole
     out: dict[str, Any] = {}
     for key, val in parsed.items():
-        if _is_profile_sync_passthrough(key, val):
-            copy = dict(val)
-            copy["_synced_with"] = "profile_1"
-            out[key] = copy
-        else:
-            out[key] = val
+        label = None
+        is_first = key.split("\\")[0] in _PROFILE_SYNC_PAGES and key == _profile_1_page(key)
+        if is_first or _is_profile_sync_passthrough(key, val):
+            peer = _copied_camera(pages.get(_profile_1_page(key)), camera_short)
+            if peer:
+                label = f"{peer} (its settings for the same profile)"
+            elif not is_first:
+                label = "profile_1"
+        out[key] = {**val, "_synced_with": label} if label else val
     return out
 
 
@@ -1099,6 +1127,7 @@ def shape_reg(
     camera_short: str,
     mtime_age_days: float,
     include_masks: bool = False,
+    whole: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Shape the parsed .reg hive output.
 
@@ -1106,12 +1135,12 @@ def shape_reg(
     subpath). We attach a top-level ``meta`` block with the camera name, the
     file mtime age in days, and a ``stale`` flag for the warning path.
 
-    Profile-N (N>=2) subkeys under Alerts/Motion/AI/Clips/Watchdog get a
-    `_synced_with: "profile_1"` marker when they're sync-with-profile-1
-    passthroughs, so callers don't misread their stale field values as the
-    live config. The input ``parsed`` dict is not mutated — passthrough
+    Subkeys under Alerts/Motion/AI/Clips/Watchdog get a `_synced_with` marker
+    when they copy profile 1 or another camera, naming which, so callers don't
+    misread their stale field values as the live config. The input ``parsed`` dict is not mutated — passthrough
     entries are shallow-copied before annotation. See
-    `_annotate_profile_sync_passthroughs`.
+    `_annotate_profile_sync_passthroughs`; give it ``whole``, the whole hive, when
+    ``parsed`` is only a part.
 
     When ``include_masks`` is False (the default), ``maskbits_*`` binary
     blobs have their ``hex`` field stripped and replaced with
@@ -1119,7 +1148,7 @@ def shape_reg(
     token budgets. Set ``include_masks=True`` to get the full polygon
     bytes back; ``raw=true`` at the tool layer also bypasses this.
     """
-    data = _annotate_profile_sync_passthroughs(parsed)
+    data = _annotate_profile_sync_passthroughs(parsed, camera_short, whole)
     data = _annotate_retriggers_label(data)
     data = _annotate_smartzones_label(data)
     data = _annotate_ptz_schedule_events(data)

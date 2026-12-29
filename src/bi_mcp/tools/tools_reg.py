@@ -30,7 +30,7 @@ def _tool_get_reg(client: BiClients, args: dict) -> Any:
     refuse_empty(args, "key_path")
     key_path = args.get("key_path") or args.get("key") or None
     include_masks = bool(args.get("include_masks", False))
-    parsed, age_days = reg_mod.parse_reg(short, key_path=key_path)
+    parsed, whole, age_days = reg_mod.parse_reg_with_whole(short, key_path=key_path)
     if args.get("raw"):
         return {
             "camera": short,
@@ -42,6 +42,7 @@ def _tool_get_reg(client: BiClients, args: dict) -> Any:
         camera_short=short,
         mtime_age_days=age_days,
         include_masks=include_masks,
+        whole=whole,
     )
 
 
@@ -58,7 +59,8 @@ def register() -> None:
             "(PTZ\\Presets\\<n>\\noalerts), ONVIF event handlers (camevents\\<n>), "
             "and alert action definitions (Alerts\\OnTrigger). Optional 'key_path' "
             "limits the response to that subtree (e.g. 'AI\\\\3' for profile 3 "
-            "AI config). Returns staleness warning if the .reg file is >7 days old. "
+            "AI config). A '_synced_with' on a section means its own values are not in use: "
+            "read the profile or camera it names. Returns staleness warning if the .reg file is >7 days old. "
             "Passwords, service keys, web headers, program arguments and all of an http(s) web action but "
             "its host show as '(hidden #tag)', also with raw=true: see them in Blue Iris."
         ),
