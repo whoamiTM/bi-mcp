@@ -81,12 +81,12 @@ _camera_short_token = reg_mod.camera_short_token
 
 
 def _path_template(row: dict[str, Any], short: str) -> Any:
-    """What identifies a web action across cameras. For http(s) that is the host
-    alone: the rest is hidden, and a camera with an old key must stay with its
-    cohort to show up as different."""
+    """What identifies a web action across cameras: its address. For http(s) that
+    leaves out the query's tag, so a camera with an old key there stays with its
+    cohort and shows up as different."""
     path = _camera_short_token(row.get("path", ""), short)
-    if row.get("protocol") != "mqtt" and isinstance(path, str):
-        return path.split(" ")[0] if not path.startswith("(hidden") else ""
+    if row.get("protocol") != "mqtt" and isinstance(path, str) and path.count("(hidden #") > 1:
+        return path.rpartition(" (hidden #")[0]
     return path
 
 
@@ -568,6 +568,10 @@ def _tool_audit_actions(client: BiClients, args: dict) -> Any:
             stale.append(short)
         shaped_by_camera[short] = shaped
 
+    if not shaped_by_camera:
+        reasons = "; ".join(f"{c}: {why}" for c, why in skip_reasons.items())
+        raise BiNotFound(f"None of the exports could be read, so nothing was audited. {reasons}")
+
     if args.get("raw"):
         # Strip the private mtime helper before returning.
         for s in shaped_by_camera.values():
@@ -618,8 +622,8 @@ def register() -> None:
             "easy to spot. **Outliers are NOT necessarily bugs** — they "
             "may be intentional per-camera customizations (e.g. one "
             "camera filtering different trigger sources, or running a "
-            "narrower profile set). Passwords, web headers and http(s) "
-            "addresses show as '(hidden #tag)': equal tags mean equal values. Present findings to the user as "
+            "narrower profile set). Passwords, web headers, program "
+            "arguments and http(s) addresses show as '(hidden #tag)': equal tags mean equal values. Present findings to the user as "
             "'values worth confirming' and ask whether each is "
             "intentional. Pure read; no live BI connection."
         ),

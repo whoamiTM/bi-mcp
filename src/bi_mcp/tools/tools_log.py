@@ -133,6 +133,12 @@ def _tool_list_log(client: BiClients, args: dict) -> Any:
         "scanned": scanned,
         "matched": matched,
     }
+    if shaped and not matched and ("obj" in args or levels is not None):
+        # Names and levels aren't checked, so a guess that is off looks quiet.
+        envelope["present"] = {
+            "obj": sorted({str(e["obj"]) for e in shaped if "obj" in e}),
+            "levels": sorted({e["level"] for e in shaped if isinstance(e.get("level"), int)}),
+        }
     if filters_active and "aftertime" not in payload:
         envelope["warning"] = (
             "unbounded log scan — pass since=… (e.g. '-15m' or an alert timestamp) "
@@ -164,7 +170,8 @@ def register() -> None:
             "  match   — case-insensitive substring on entry.msg\n"
             "  regex   — Python regex on entry.msg (IGNORECASE); xor with match\n"
             "  limit   — applied AFTER filtering (default 100)\n\n"
-            "Returns {entries, scanned, matched, warning?}. `raw=true` returns the "
+            "Returns {entries, scanned, matched, warning?, present?}; `present` lists "
+            "the obj names and levels there are when an obj or levels filter matched none. `raw=true` returns the "
             "matching entries as Blue Iris sent them. Admin required.\n\n"
             "BI aggregates repeated messages: `count` is cumulative since BI "
             "startup (or last log clear), and `date` is when BI **last summed** "

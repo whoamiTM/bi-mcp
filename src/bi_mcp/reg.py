@@ -17,8 +17,8 @@ The returned dict shape is::
 
 Empty subkeys / value-less subkeys are dropped. Binary values
 (``REG_BINARY``) are encoded as ``{"_type": "binary", "hex": ..., "len": ...}``.
-Passwords, service keys, web headers, and all of an http(s) web action but its
-host come back as ``(hidden #<tag>)``: see ``_hide_secrets``.
+Passwords, service keys, web headers, program arguments, and all of an http(s) web
+action but its host come back as ``(hidden #<tag>)``: see ``_hide_secrets``.
 """
 
 from __future__ import annotations
@@ -74,15 +74,20 @@ _SECRET_NAME_RE = re.compile(
 )
 _MQTT = 2  # web_proto1
 _HOST_RE = re.compile(r"(?:[a-z]+://)?(?:[\w.-]+|\[[0-9a-f:]+\])(?::\d+)?(?=[/?#]|$)", re.IGNORECASE)
-# Best effort for the text that is still shown (MQTT, program arguments, ...).
-_SECRET_FIELD = r"\w*(?:token|key|passw(?:or)?d|passwd|pwd|pass|pw|secret|auth|authorization|signature)"
-_SECRET_IN_TEXT = (
-    (re.compile(r"(?<=://)[^/\s]+@"), "***@"),
-    (re.compile(r"(?i)\b(bearer|basic)\s+[^\s\"',;&]+"), r"\1 ***"),
-    (re.compile(rf"(?i)(\b{_SECRET_FIELD}\s*=\s*)[^&\s;,\"']+"), r"\1***"),
-    (re.compile(rf"(?i)([\"']{_SECRET_FIELD}[\"']\s*:\s*)(?:([\"']).*?(?<!\\)\2|[^\s,}}\"']+)"), r'\1"***"'),
-    (re.compile(r"\bbot\d+:[\w-]+"), "bot***"),
-    (re.compile(r"(?i)(\bwebhooks?/|hooks\.slack\.com/services/)[^?\s\"']+"), r"\1***"),
+_DO_COMMAND = 12  # type; its `args` are Blue Iris's own, not a program's
+# Best effort for the text that is still shown (MQTT, descriptions, ...): where a
+# credential seems to start. Everything after it is hidden, since where one ends
+# can't be told.
+_SECRET_STARTS_RE = re.compile(
+    r"""(?ix)
+      [\w-]*(?:token|key|password|passwd|pwd|pass|pw|secret|auth|authorization|signature)
+        [\\"']* \s* [=:] \s*
+    | --?[\w-]*(?:token|key|password|passwd|pwd|pass|pw|secret)\s+
+    | ://(?=\S*@)
+    | \bbot(?=\d+:)
+    | \bwebhooks?/
+    | \bhooks\.slack\.com/services/
+    """
 )
 _TAG_KEY = os.urandom(32)
 
@@ -127,20 +132,27 @@ def _hide_secrets(vals: dict[str, Any], short: str) -> dict[str, Any]:
         web = name in ("web_path", "web_params") and lower.get("web_proto1") != _MQTT
         if not v or not isinstance(v, (str, bytes, list, tuple)):
             pass
-        elif _SECRET_NAME_RE.search(name) or name == "web_params" and web:
+        elif (
+            _SECRET_NAME_RE.search(name)
+            or name == "web_params" and web
+            or name == "args" and lower.get("type") != _DO_COMMAND
+        ):  # fmt: skip
             v = _hidden(v, short)
         elif web:
             host = _HOST_RE.match(v) if isinstance(v, str) and "@" not in v else None
             if not host:
                 v = _hidden(v, short)
             elif host.end() < len(v):
-                v = f"{host.group()} {_hidden(v, short)}"
+                # Address and query apart: the audit groups by address, and the
+                # query is where a key usually is.
+                address, _, query = v.partition("?")
+                v = f"{host.group()} {_hidden(address, short)}"
+                if query:
+                    v += f" {_hidden(query, short)}"
         elif isinstance(v, str):
-            shown = v
-            for pat, mask in _SECRET_IN_TEXT:
-                shown = pat.sub(mask, shown)
-            if shown != v:
-                v = f"{shown} {_hidden(v, short)}"
+            start = _SECRET_STARTS_RE.search(v)
+            if start and start.end() < len(v):
+                v = v[: start.end()] + _hidden(v, short)
         out[k] = v
     return out
 
@@ -180,11 +192,11 @@ def _walk(
     vals: dict[str, Any] = {}
     for val in key.values():
         try:
-            vals[val.name()] = _serialize(val.value())
+            vals[val.name()] = val.value()
         except (UnicodeDecodeError, RegistryParse.RegistryStructureDoesNotExist):
             continue
     if vals:
-        out[name] = _hide_secrets(vals, short)
+        out[name] = {k: _serialize(v) for k, v in _hide_secrets(vals, short).items()}
     for sub in key.subkeys():
         sub_path = f"{name}\\{sub.name()}" if name else sub.name()
         out.update(_walk(sub, sub_path, depth + 1, budget, short))

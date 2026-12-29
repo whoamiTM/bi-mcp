@@ -334,7 +334,7 @@ def _shown(short="", **vals):
 
 def test_reg_credentials_are_hidden():
     """Broadcast and plate-reader keys sit in subkeys that a full read returns."""
-    secrets = {"ippw": "Zm9v", "pushpw": "a", "FlashKey": "c", "alpr_token": "d", "web_headers": "X: S", "apikey": ["l"]}
+    secrets = {"ippw": "Zm9v", "pushpw": "a", "FlashKey": "c", "alpr_token": "d", "web_headers": "X: S", "apikey": ["l"], "camera_password": b"hunter2", "args": "-u bob:hunter2"}
     plain = {"token": "000", "flashuser": "", "pushpw2": 3, "accel_key": 0}
     got = _shown(**secrets, **plain)
     assert [k for k in secrets if not _TAG.fullmatch(got[k])] == []
@@ -347,7 +347,7 @@ def test_reg_credentials_are_hidden():
 @pytest.mark.parametrize(
     ("path", "host"),
     [
-        ("host/admin?camera=c&trigger&user=u&pw=hunter2", "host "),
+        ("host/admin", "host "),
         ("host:81/with/key/hunter2", "host:81 "),
         ("http://host/hunter2", "http://host "),
         ("[fe80::1]:81/hunter2", "[fe80::1]:81 "),
@@ -361,6 +361,19 @@ def test_web_address_shows_only_the_host(proto, path, host):
     got = _shown(web_path=path, web_params='{"key":"hunter2"}', **proto)
     assert re.fullmatch(re.escape(host) + _TAG.pattern, got["web_path"])
     assert _TAG.fullmatch(got["web_params"])
+
+
+def test_web_query_has_its_own_tag():
+    """So the audit can group by address and still see a different key."""
+    a, b, c = (_shown(web_path=p)["web_path"].split(" (") for p in ("h/x?pw=1", "h/x?pw=2", "h/y?pw=1"))
+    assert a[0] == b[0] == c[0] == "h"
+    assert a[1] == b[1] != c[1]
+    assert a[2] == c[2] != b[2]
+
+
+@pytest.mark.parametrize("text", ["Basic lights on", "Bearer of news", "key lights", "Front token"])
+def test_ordinary_text_is_left_alone(text):
+    assert _shown(descript=text) == {"descript": text}
 
 
 def test_mqtt_and_a_bare_host_stay_readable():
@@ -377,7 +390,9 @@ def test_mqtt_and_a_bare_host_stay_readable():
     [
         "rtsp://bob:pa@hunter2@10.0.0.9/x", "x?pass=hunter2", "x key=hunter2", '{"key": "hunter2"}',
         '{"token":hunter2}', "Authorization: Bearer hunter2", "bot123:hunter2", "api/webhook/hunter2",
-        "hooks.slack.com/services/T0/hunter2",
+        "hooks.slack.com/services/T0/hunter2", '{"x-api-key": "hunter2"}', 'key="hunter2"',
+        "token: hunter2", "X-Api-Key: hunter2", "Authorization: hunter2", "password=hun;hunter2",
+        '{\\"key\\":\\"hunter2\\"}', "rtsp://u:a/hunter2@h",
     ],
 )  # fmt: skip
 def test_known_secrets_in_shown_text_are_masked(text):
@@ -437,6 +452,41 @@ def test_audit_with_no_exports_is_an_error(tmp_path, monkeypatch, make):
         f"No .reg exports found in {d}, so nothing was audited. Export the cameras "
         "there, or set BI_MCP_REG_DIR to the folder that holds them."
     )
+
+
+def test_audit_keeps_different_web_actions_apart(monkeypatch):
+    def parse(cam, key_path=None):
+        out = {}
+        for i, path in enumerate(("siren", "lights")):
+            timeout = 60 if (cam, path) == ("C", "lights") else 5
+            vals = {"type": 3, "enabled": 1, "web_proto1": 0, "web_path": f"ha:8123/api/{path}", "web_timeout": timeout}
+            out.update(reg._walk(_Key("0", vals), prefix=f"Alerts\\OnTrigger\\{i}", short=cam))
+        return out, 0.0
+
+    monkeypatch.setattr(tools_audit_actions.reg_mod, "parse_reg", parse)
+    cohorts = tools_audit_actions._tool_audit_actions(MagicMock(), {"cameras": ["A", "B", "C"]})["cohorts"]
+    assert sorted([o["field"] for o in c["outliers"]] for c in cohorts) == [[], ["timeout_s"]]
+
+
+@pytest.mark.parametrize("raw", [True, False])
+def test_audit_that_could_read_nothing_is_an_error(tmp_path, monkeypatch, raw):
+    monkeypatch.setenv("BI_MCP_REG_DIR", str(tmp_path))
+    with pytest.raises(BiNotFound, match="None of the exports could be read.*typo: BiNotFound"):
+        tools_audit_actions._tool_audit_actions(MagicMock(), {"cameras": ["typo"], "raw": raw})
+
+
+def test_empty_key_path_is_refused():
+    with pytest.raises(BiBadRequest, match="'key_path' is empty"):
+        tools_reg._tool_get_reg(None, {"camera": "a", "key_path": ""})
+
+
+def test_log_filter_that_matched_nothing_shows_what_is_there():
+    client = _client({"log": [{"obj": "App", "level": 0, "msg": "x", "date": 1}, {"obj": "DB", "level": 2, "date": 1}]})
+    for args in ({"obj": "app"}, {"levels": [7]}):
+        out = tools_log._tool_list_log(client, args)
+        assert out["matched"] == 0
+        assert out["present"] == {"obj": ["App", "DB"], "levels": [0, 2]}
+    assert "present" not in tools_log._tool_list_log(client, {"obj": "App"})
 
 
 def test_audit_of_an_empty_list_is_an_error():

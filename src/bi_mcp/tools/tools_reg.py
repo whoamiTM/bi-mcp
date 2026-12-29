@@ -15,6 +15,7 @@ from .. import shapers
 from ..client import BiClients
 from ..errors import BiBadRequest
 from ..utils.logging import log_tool_usage
+from ..utils.time import refuse_empty
 from .registry import register_tool
 from .tools_status import COMMON_SCHEMA
 
@@ -26,6 +27,7 @@ def _tool_get_reg(client: BiClients, args: dict) -> Any:
         raise BiBadRequest(
             "bi_get_reg requires a 'camera' argument (camera short name, e.g. 'SecCam_3')"
         )
+    refuse_empty(args, "key_path")
     key_path = args.get("key_path") or args.get("key") or None
     include_masks = bool(args.get("include_masks", False))
     parsed, age_days = reg_mod.parse_reg(short, key_path=key_path)
@@ -57,7 +59,7 @@ def register() -> None:
             "and alert action definitions (Alerts\\OnTrigger). Optional 'key_path' "
             "limits the response to that subtree (e.g. 'AI\\\\3' for profile 3 "
             "AI config). Returns staleness warning if the .reg file is >7 days old. "
-            "Passwords, service keys, web headers and all of an http(s) web action but "
+            "Passwords, service keys, web headers, program arguments and all of an http(s) web action but "
             "its host show as '(hidden #tag)', also with raw=true: see them in Blue Iris."
         ),
         schema={
