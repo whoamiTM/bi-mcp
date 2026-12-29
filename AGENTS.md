@@ -325,7 +325,7 @@ prev_lock    = status["lock"]
 bi_set_profile(profile=2)
 … do the verification …
 bi_set_profile(profile=prev_profile)
-# if you also toggled hold via profile=-1 mid-flow, revert that with another -1
+# then compare `lock` with prev_lock: see below. Don't send -1 to fix a difference
 ```
 
 **This does not restore a running schedule.** Switching profile from run
