@@ -27,6 +27,7 @@ from typing import Any, Iterator
 import jsonschema
 
 from .. import shapers
+from .. import reg as reg_mod
 from ..client import (
     BiClients,
     _elide_caller_text,
@@ -128,7 +129,7 @@ def _raw_reply(tool: str, raw: Any, lost: str | None, problem: str | None, previ
     elif problem:
         what = f"Blue Iris replied to the write, but it could not be verified: {problem}"
     else:
-        return raw
+        return {**raw, "data": reg_mod.hide_address_secrets(raw["data"])} if "data" in raw else raw
     raise BiError(
         f"{tool}: {what} Check the current state before retrying. Previous values: {previous}."
     )
@@ -349,10 +350,10 @@ def _tool_set_ptz_preset(client: BiClients, args: dict) -> Any:
 # ---------------------------------------------------------------------------
 
 
-def _current_profiles(client: BiClients) -> list[Any]:
+def _current_profiles(session: Any) -> list[Any]:
     """The profile names, by number, from a new login. The ones from the first
     login go stale when profiles are renamed or reordered."""
-    with _fresh_admin(client) as fresh:
+    with session() as fresh:
         names = fresh.ensure_login().get("profiles")
     if not isinstance(names, list) or not names:
         raise BiError(
@@ -401,20 +402,22 @@ def _tool_set_profile(client: BiClients, args: dict) -> Any:
     #   * profile=-1 → toggle hold/run state. With lock=0 → lock=1, vice versa.
     # Profiles are addressed by *number*, not by name, at the JSON level; we
     # accept names too for ergonomics and resolve them via the login data.
-    # BI gates the `status` write path (profile set) behind admin. Route
-    # through admin so the fresh-process lazy-probe works.
-    if client.resolve_admin() is None:
+    # The admin login if there is one. Otherwise BI_USER, if Blue Iris lets it
+    # change the profile (`changeprofile`, manual § login and § Users).
+    admin = client.resolve_admin() is not None
+    if not admin and (client.login_data or {}).get("changeprofile") is not True:
         from ..errors import BiAdminRequired
         raise BiAdminRequired(
-            "bi_set_profile requires admin Blue Iris credentials; the "
-            "`status` write path is gated behind admin. Set BI_ADMIN_USER/"
-            "BI_ADMIN_PASS in bi-mcp/.env, or grant admin to BI_USER."
+            "bi_set_profile needs a login that may change the profile: tick "
+            "'Profile/Schedule changes' for BI_USER in Blue Iris (Settings > Users), or set "
+            "BI_ADMIN_USER/BI_ADMIN_PASS in bi-mcp/.env."
         )
+    session = functools.partial(_fresh_admin, client) if admin else client.fresh_read_session
 
     if _is_int(profile):
         profile_num = profile
     elif isinstance(profile, str):
-        profile_num = _profile_from_text(profile, _current_profiles(client))
+        profile_num = _profile_from_text(profile, _current_profiles(session))
     else:
         raise BiBadRequest(
             f"'profile' must be -1, 0..7, or a profile name (got {profile!r})"
@@ -429,7 +432,7 @@ def _tool_set_profile(client: BiClients, args: dict) -> Any:
     # `previous_profile` AND `previous_lock` to revert (BI's `status` has
     # two state axes that can both change); (b) we refuse no-op same-profile
     # calls before they enter hold-toggle territory by accident.
-    with _fresh_admin(client) as fresh:
+    with session() as fresh:
         pre = fresh.call("status")
     pre = pre if isinstance(pre, dict) else {}
     previous_profile = pre.get("profile")
@@ -454,7 +457,9 @@ def _tool_set_profile(client: BiClients, args: dict) -> Any:
             f"current profile, use bi_get_status."
         )
 
-    raw, lost = _send_write(client.admin_call_raw, "status", profile=profile_num)
+    raw, lost = _send_write(
+        client.admin_call_raw if admin else client.call_raw, "status", profile=profile_num
+    )
 
     # MANDATORY post-write verify, via a fresh admin session + verify_call
     # (the verify-after-write pattern shared with bi_set_camera). Once the
@@ -469,7 +474,7 @@ def _tool_set_profile(client: BiClients, args: dict) -> Any:
     verify_error_kind: str | None = None
     verify_error: str | None = None
     try:
-        with client.fresh_admin_session() as fresh:
+        with client.fresh_admin_session() if admin else client.fresh_read_session() as fresh:
             post = client.verify_call(fresh, "status")
     except BiError as e:
         # ANY verify-side failure — auth/unreachable blips (typed
@@ -2260,7 +2265,8 @@ def register() -> None:
                 "path": {
                     "type": "string",
                     "description": (
-                        "@record id of the alert or clip to update (e.g. from "
+                        "@record id of the alert or clip to update. Look it up right before: Blue "
+                        "Iris renumbers records in its daily compact (e.g. from "
                         "bi_list_alerts or bi_list_clips). Required."
                     ),
                 },

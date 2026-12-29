@@ -40,6 +40,7 @@ from .. import shapers
 from ..client import BiClients
 from ..errors import BiAdminRequired, BiBadRequest, BiError
 from ..utils.logging import log_tool_usage
+from ..utils.time import database_list
 from .registry import register_tool
 from .tools_status import COMMON_SCHEMA
 
@@ -584,6 +585,7 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
             startdate=int(raw_date) - 1,
             enddate=int(raw_date) + 1,
         )
+        listed = database_list(client, listed)
         if not isinstance(listed, list):
             raise BiError(
                 f"alertlist for {camera} returned an unexpected payload: {type(listed).__name__}, not a list"

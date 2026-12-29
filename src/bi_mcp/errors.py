@@ -55,7 +55,7 @@ class BiAuthFailed(BiError):
     kind = "auth"
     hint = (
         "Blue Iris rejected the login. Check BI_USER and BI_PASS in .env. "
-        "Note: Blue Iris locks accounts after repeated failed logins."
+        "Note: Blue Iris can ban this computer's address after repeated failed logins."
     )
 
 
@@ -63,8 +63,8 @@ class BiAdminAuthFailed(BiAuthFailed):
     kind = "admin_auth"
     hint = (
         "Blue Iris rejected the admin login. Check BI_ADMIN_USER and "
-        "BI_ADMIN_PASS in .env. Note: Blue Iris locks accounts after repeated "
-        "failed logins."
+        "BI_ADMIN_PASS in .env. Note: Blue Iris can ban this computer's "
+        "address after repeated failed logins."
     )
 
 
@@ -148,7 +148,7 @@ class BiVerifyAuthBlip(BiVerifyInconclusive):
     hint = (
         "The write was accepted, but the verify-side admin login failed. "
         "If this recurs, check BI_ADMIN_USER/BI_ADMIN_PASS for rotation or "
-        "lockout — Blue Iris locks accounts after repeated failed logins."
+        "a ban: Blue Iris can ban this computer's address after repeated failed logins."
     )
 
 
@@ -235,14 +235,14 @@ DEFAULT_SUGGESTIONS: dict[ErrorCode, str] = {
     ),
     ErrorCode.AUTH_EXPIRED: "Re-run the tool — the client will re-login automatically.",
     ErrorCode.AUTH_FAILED: (
-        "Check BI_USER/BI_PASS in .env. Blue Iris locks accounts after repeated failed logins."
+        "Check BI_USER/BI_PASS in .env. Blue Iris can ban this computer's address after repeated failed logins."
     ),
     ErrorCode.ADMIN_REQUIRED: (
         "Set BI_ADMIN_USER/BI_ADMIN_PASS in bi-mcp/.env to a BI user with admin enabled."
     ),
     ErrorCode.ADMIN_AUTH_FAILED: (
-        "Check BI_ADMIN_USER/BI_ADMIN_PASS in .env. Blue Iris locks accounts after repeated "
-        "failed logins."
+        "Check BI_ADMIN_USER/BI_ADMIN_PASS in .env. Blue Iris can ban this computer's "
+        "address after repeated failed logins."
     ),
     ErrorCode.CAMERA_NOT_FOUND: (
         "Call bi_list_cameras to confirm the short name. Camera short names are case-sensitive."

@@ -317,7 +317,7 @@ mutation-safety rules, see [AGENTS.md](AGENTS.md).
 | `bi_list_alerts` | `alertlist` | | | Recent alerts with AI memo, classification, zones, clip path. |
 | `bi_get_clip_info` | `clipstats` | | | Forensic detail for one clip. |
 | `bi_list_clips` | `cliplist` | | | Recorded clip inventory; complementary to `bi_list_alerts`. |
-| `bi_get_timeline` | `timeline` | | | Activity timeline (alert/clip spans) for a camera over a window; defaults to the last 24h. |
+| `bi_get_timeline` | `timeline` | | | Alert and recording spans, with times, for a camera over a window; defaults to the last 24h. |
 | `bi_get_ptz_status` | `ptz` (query) | | | Current preset, preset list, picture settings. Not the PTZ lock. |
 | `bi_list_log` | `log` | ✓ | | Recent BI system log entries. |
 | `bi_get_reg` | (file parser) | | | Parse `.reg` camera export: trigger zones, AI thresholds, per-preset flags. |
@@ -326,7 +326,7 @@ mutation-safety rules, see [AGENTS.md](AGENTS.md).
 | `bi_explain_alert_chain` | `clipstats` + `log` + `alertlist` + (file) | ✓ | | Diagnose one alert: alert facts, per-row filter decode, comparator verdicts for compound/threshold cases, wait-row settings (not their outcome), and a ±2-minute log cross-reference of what BI actually did. Refuses alerts older than 24h by default (override with `max_alert_age_h`). |
 | `bi_trigger_camera` | `trigger` | ✓ | ✓ | Fire a synthetic motion trigger (mutations flag). |
 | `bi_set_ptz_preset` | `ptz` (cmd) | | ✓ | Recall a PTZ preset 1-20 (mutations flag). |
-| `bi_set_profile` | `status` (set) | ✓ | ✓ | Switch active profile (mutations flag). |
+| `bi_set_profile` | `status` (set) | ✓ or *Profile/Schedule changes* | ✓ | Switch active profile (mutations flag). |
 | `bi_export_clip` | `export` | | ✓ | Async MP4/AVI/WMV export from a clip range (modes: create / status / list). Requires BI user `clipcreate=true`. |
 | `bi_update_record` | `update` | | ✓ | Set memo (≤35 chars) and/or flag bits on one alert or clip @record. Keeps `flagged` on a memo write unless you set it or pass `preserve_flagged=false`. |
 | `bi_set_camera` | `camconfig` | ✓ | ✓ | 9 ops: hide, enable, audio, output, manrec, pause, profile+lock, reset, reboot. All verify post-write. |
@@ -371,7 +371,7 @@ staleness warning in the tool's response.
 **`auth`**: Blue Iris rejected the login.
 - Check `BI_USER` and `BI_PASS`.
 - The user must have LAN access enabled in BI → Settings → Users.
-- Don't keep retrying with wrong credentials. Blue Iris will lock the account.
+- Don't keep retrying with wrong credentials. Blue Iris can ban your computer's address.
 
 **`not_found`**: requested camera, clip, or alert doesn't exist.
 - For `bi_get_camera_config short=…`, the value must match a camera's *short name*, not its display name. Run `bi_list_cameras` to see the list.
@@ -397,7 +397,7 @@ MCP client at a time. It should not be exposed to the internet.
 |---|---|---|
 | Access | Local + LAN | Required for the server to authenticate. |
 | Admin | unchecked | Read tools don't need it; admin-gated reads use a separate user (below). |
-| Change profile | unchecked | `bi_set_profile` routes through the admin user. |
+| Profile/Schedule changes | unchecked | `bi_set_profile` uses the admin user. Without one, tick this to allow it. |
 | PTZ | **checked** | Needed for `bi_get_ptz_status` and `bi_set_ptz_preset`. |
 | Audio | unchecked | Not used. |
 | Clips | **checked** | Needed for `bi_list_alerts`, `bi_get_clip_info`, `bi_get_timeline`, `bi_list_clips`. |

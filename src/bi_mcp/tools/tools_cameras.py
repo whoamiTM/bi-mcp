@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from .. import shapers
+from .. import reg as reg_mod
 from ..client import (
     BiClients,
     _elide_caller_text,
@@ -56,7 +57,7 @@ def _tool_get_camera_config(client: BiClients, args: dict) -> Any:
         raise BiBadRequest(
             "bi_get_camera_config requires a 'short' (camera short name) argument"
         )
-    # Prefer the undocumented `camconfig` cmd when admin creds are available.
+    # Prefer the `camconfig` cmd when admin creds are available.
     # Fall back to a shaped camlist entry when admin is unavailable, admin auth
     # fails, BI denies access, or BI doesn't recognise the cmd. Other BI errors
     # propagate.
@@ -66,7 +67,7 @@ def _tool_get_camera_config(client: BiClients, args: dict) -> Any:
     # from it — those are recoverable (we fall back to camlist). Read-path
     # failures (BiUnreachable, BiAuthFailed from the read user) MUST propagate:
     # silently dropping into the camlist path would trigger a second login
-    # with the same broken creds, and BI locks accounts after repeated failed
+    # with the same broken creds, and BI can ban our address after repeated failed
     # logins. One user request must never double-spend auth.
     admin_error: str | None = None
     try:
@@ -81,7 +82,7 @@ def _tool_get_camera_config(client: BiClients, args: dict) -> Any:
     # touch the read client).
     if client.admin is not None:
         try:
-            raw = client.admin_call("camconfig", camera=short)
+            raw = reg_mod.hide_address_secrets(client.admin_call("camconfig", camera=short))
             if isinstance(raw, dict) and not raw:
                 raise BiNotFound(f"No camera with short name '{short}' found")
             if args.get("raw"):
@@ -214,7 +215,7 @@ def _tool_get_camera_motion_config(client: BiClients, args: dict) -> Any:
                 f"{keys}. Re-run with raw=true to inspect the wire payload."
             )
     if args.get("raw"):
-        return raw
+        return reg_mod.hide_address_secrets(raw)
     return shapers.shape_motion_config(raw)
 
 
@@ -266,7 +267,7 @@ def register() -> None:
         "bi_get_camera_motion_config",
         _tool_get_camera_motion_config,
         description=(
-            "Live motion + post-trigger settings for a camera, read from BI's admin "
+            "Live motion + image-posting settings for a camera, read from BI's admin "
             "`camconfig` cmd. Use this instead of `bi_get_reg(key_path='Motion')` to "
             "avoid stale .reg exports when tuning sensitivity/contrast/breaktime. "
             "Returns `motion` (12 keys: sense, contrast, breaktime, maketime, usemask, "

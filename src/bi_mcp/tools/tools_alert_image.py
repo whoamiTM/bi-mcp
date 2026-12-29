@@ -2,8 +2,8 @@
 
 Unlike `bi_get_camera_snapshot` (a live `/image/<short>` frame), this returns
 the *stored* alert image from the Alerts list — the frame BI saved when the
-alert fired, optionally with AI markup (`v=2`, per BlueIris_Manual.md
-§ HTTP Interface line 1295). The image endpoint is `/alerts/@<record>`
+alert fired, optionally with AI markup (`v=2`; the manual only says it adds
+"alert item detail", the box was seen live). The image endpoint is `/alerts/@<record>`
 (manual line 8129: a database record number `@record` may stand in for the
 filename); the filename form was found to 404 on BI 5.9.9.71, the `@record`
 form works.
@@ -25,7 +25,7 @@ from .. import shapers
 from ..client import BiClients
 from ..errors import BiBadRequest, BiError, BiNotFound
 from ..utils.logging import log_tool_usage
-from ..utils.time import parse_since
+from ..utils.time import database_list, parse_since
 from .registry import register_tool
 from .tools_status import COMMON_SCHEMA
 
@@ -68,7 +68,7 @@ def _tool_get_alert_image(client: BiClients, args: dict) -> Any:
         except ValueError as e:
             raise BiBadRequest(str(e)) from e
 
-    alerts = shapers.shape_alerts(client.call("alertlist", **payload), limit=200)
+    alerts = shapers.shape_alerts(database_list(client, client.call("alertlist", **payload)), limit=200)
     # shape_alerts wraps a non-list response (BI error object, login challenge)
     # as a single [{"raw": <payload>}] sentinel — which the `not alerts` guard
     # below would NOT catch. Report that instead of letting it
@@ -151,7 +151,7 @@ def register() -> None:
             "'-2h'); omit 'at' for the most recent alert. Returns the most-recent "
             "alert image at-or-before 'at', plus its record/time/memo so you "
             "can confirm which alert came back. Optional 'markup' (bool) requests "
-            "the AI-overlay variant (manual's v=2). Internally resolves via "
+            "the AI-overlay variant (v=2). Internally resolves via "
             "alertlist + the /alerts/@record endpoint. Use a specific camera, "
             "not 'Index'. "
             "MARKUP — when 'markup'=true draws no box, it's almost always the "

@@ -1,4 +1,4 @@
-"""Shared argument checks for BI tools: times, date windows and list filters."""
+"""Shared checks for BI tools: times, date windows, list filters and lists with no data."""
 
 from __future__ import annotations
 
@@ -123,6 +123,29 @@ def known_camera(camlist: Any, camera: str, *, group_ok: bool, advice: str = "")
             return name
     what = "camera or group" if group_ok else "camera"
     raise BiBadRequest(f"There is no {what} {camera!r}. Blue Iris has: {', '.join(names)}.{advice}")
+
+
+def refuse_busy_database(client: Any) -> None:
+    """Raise if Blue Iris is working on its clip database. During the daily compact
+    (2 min live, 700k records) `cliplist` and `alertlist` answer a bare success with
+    no data, as if nothing were there, and `timeline` doesn't answer."""
+    status = client.call("status")
+    doing = status.get("clipprocess") if isinstance(status, dict) else None
+    if isinstance(doing, str) and doing.strip() not in ("", "-"):
+        raise BiError(
+            f"Blue Iris gave no data, and its clip database is busy ({' '.join(doing.split())}). "
+            "This does not show that there is nothing.",
+            hint="Try again in a few minutes. The daily compact usually causes this.",
+        )
+
+
+def database_list(client: Any, raw: Any) -> Any:
+    """An `alertlist` or `cliplist` reply, with "no data" as an empty list, unless
+    the database is busy."""
+    if raw != {"result": "success"}:
+        return raw
+    refuse_busy_database(client)
+    return []
 
 
 def list_filters(args: dict[str, Any]) -> dict[str, Any]:
