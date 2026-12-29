@@ -824,17 +824,10 @@ def _is_profile_sync_passthrough(key: str, val: Any) -> bool:
     return val.get("sync") == 1
 
 
-def profile_1_page(key: str) -> str:
+def _profile_1_page(key: str) -> str:
     """The key that holds profile 1's settings for the page ``key`` is on."""
     page = key.split("\\")[0]
     return page if page == "Motion" else f"{page}\\1"
-
-
-def unread_profile_1_pages(parsed: dict[str, Any]) -> set[str]:
-    """Profile 1's pages that the labels need but ``parsed`` doesn't hold, as when
-    one profile was asked for."""
-    needed = {profile_1_page(k) for k, v in parsed.items() if _is_profile_sync_passthrough(k, v)}
-    return needed - set(parsed)
 
 
 def _copied_camera(profile_1: Any, camera_short: str) -> str | None:
@@ -848,7 +841,7 @@ def _copied_camera(profile_1: Any, camera_short: str) -> str | None:
 def _annotate_profile_sync_passthroughs(
     parsed: dict[str, Any],
     camera_short: str = "",
-    profile_1: dict[str, Any] | None = None,
+    whole: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return a new outer dict where the subkeys whose own values are not in use
     are shallow-copied with ``_synced_with`` added: where the live ones are. Other
@@ -862,18 +855,18 @@ def _annotate_profile_sync_passthroughs(
         and every profile that copies it use the OTHER camera's settings for the
         same profile, so the label names the camera.
 
-    ``profile_1`` holds profile 1's pages when ``parsed`` lacks them (see
-    ``unread_profile_1_pages``); a page in neither isn't in the hive, which is
-    Blue Iris's default: it copies no camera. Profiles absent from the hive also
+    ``whole`` is the whole hive when ``parsed`` is a part of it: what is copied is
+    up to profile 1's page. If the hive has no such page, that is Blue Iris's
+    default: it copies no camera. Profiles absent from the hive also
     copy profile 1, but we can't annotate what isn't there.
     """
-    pages = {**(profile_1 or {}), **parsed}
+    pages = parsed if whole is None else whole
     out: dict[str, Any] = {}
     for key, val in parsed.items():
         label = None
-        is_first = key.split("\\")[0] in _PROFILE_SYNC_PAGES and key == profile_1_page(key)
+        is_first = key.split("\\")[0] in _PROFILE_SYNC_PAGES and key == _profile_1_page(key)
         if is_first or _is_profile_sync_passthrough(key, val):
-            peer = _copied_camera(pages.get(profile_1_page(key)), camera_short)
+            peer = _copied_camera(pages.get(_profile_1_page(key)), camera_short)
             if peer:
                 label = f"{peer} (its settings for the same profile)"
             elif not is_first:
@@ -1134,7 +1127,7 @@ def shape_reg(
     camera_short: str,
     mtime_age_days: float,
     include_masks: bool = False,
-    profile_1: dict[str, Any] | None = None,
+    whole: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Shape the parsed .reg hive output.
 
@@ -1146,7 +1139,8 @@ def shape_reg(
     when they copy profile 1 or another camera, naming which, so callers don't
     misread their stale field values as the live config. The input ``parsed`` dict is not mutated — passthrough
     entries are shallow-copied before annotation. See
-    `_annotate_profile_sync_passthroughs`.
+    `_annotate_profile_sync_passthroughs`; give it ``whole``, the whole hive, when
+    ``parsed`` is only a part.
 
     When ``include_masks`` is False (the default), ``maskbits_*`` binary
     blobs have their ``hex`` field stripped and replaced with
@@ -1154,7 +1148,7 @@ def shape_reg(
     token budgets. Set ``include_masks=True`` to get the full polygon
     bytes back; ``raw=true`` at the tool layer also bypasses this.
     """
-    data = _annotate_profile_sync_passthroughs(parsed, camera_short, profile_1)
+    data = _annotate_profile_sync_passthroughs(parsed, camera_short, whole)
     data = _annotate_retriggers_label(data)
     data = _annotate_smartzones_label(data)
     data = _annotate_ptz_schedule_events(data)

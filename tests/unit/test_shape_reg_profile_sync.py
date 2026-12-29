@@ -19,12 +19,16 @@ Fixtures: clone_seccam_10 (sync UNCHECKED via UI) and clone_seccam_10_test
 
 from __future__ import annotations
 
+import os
+import shutil
+import time
+
 import pytest
 
-from bi_mcp.errors import BiError, BiNotFound
+from bi_mcp import reg
 from bi_mcp.reg import parse_reg
 from bi_mcp.tools import tools_reg
-from tests.conftest import available_reg_shorts, requires_fixture, requires_reg_hives
+from tests.conftest import available_reg_shorts, reg_dir, requires_fixture, requires_reg_hives
 
 from bi_mcp.shapers import (
     _PROFILE_SYNC_PAGES,
@@ -285,33 +289,39 @@ def test_profile_1_not_copying_a_camera(own) -> None:
 @pytest.mark.parametrize(
     ("asked", "first_page"), [("Alerts\\3", "Alerts\\1"), ("Motion\\2", "Motion")]
 )
-def test_reading_one_profile_looks_up_profile_1(monkeypatch, asked, first_page, first, label) -> None:
-    """The one page asked for can't show what profile 1 copies."""
-
-    def parse(short, key_path=None):
-        if key_path == asked:
-            return {asked: {"sync": 1, "camsync": "SecCam_9"}}, 0.0
-        assert key_path == first_page
-        if first is None:
-            raise BiNotFound("no such page")
-        return {first_page: first}, 0.0
-
-    monkeypatch.setattr(tools_reg.reg_mod, "parse_reg", parse)
+def test_reading_one_profile_knows_what_profile_1_copies(monkeypatch, asked, first_page, first, label) -> None:
+    """The one page asked for can't show it, so the whole hive comes with it."""
+    part = {asked: {"sync": 1, "camsync": "SecCam_9"}}
+    whole = {**part, **({first_page: first} if first else {})}
+    monkeypatch.setattr(tools_reg.reg_mod, "parse_reg_with_whole", lambda *a, **k: (part, whole, 0.0))
     out = tools_reg._tool_get_reg(None, {"camera": "SecCam_1", "key_path": asked})
     assert out["data"] == {asked: {"sync": 1, "camsync": "SecCam_9", "_synced_with": label}}
 
 
-def test_a_failed_lookup_is_an_error(monkeypatch) -> None:
-    """Not a guess: the label would point at settings that may not be in use."""
+def test_part_whole_and_age_come_from_one_read(monkeypatch, tmp_path) -> None:
+    """A refresh can replace the export between two reads: the label would then
+    describe another file than the settings beside it."""
+    requires_reg_hives()
+    short = available_reg_shorts()[0]
+    export = tmp_path / f"{short}.reg"
+    shutil.copy2(reg_dir() / export.name, export)
+    os.utime(export, (time.time() - 86400 * 30,) * 2)
+    monkeypatch.setenv("BI_MCP_REG_DIR", str(tmp_path))
+    real, opened = reg.Registry.Registry, []
 
-    def parse(short, key_path=None):
-        if key_path == "AI\\3":
-            return {"AI\\3": {"sync": 1, "camsync": ""}}, 0.0
-        raise BiError("failed to parse")
+    def open_then_replace(f):
+        hive = real(f)
+        opened.append(hive)
+        new = tmp_path / "new"
+        new.write_bytes(b"not a hive")
+        new.replace(export)
+        return hive
 
-    monkeypatch.setattr(tools_reg.reg_mod, "parse_reg", parse)
-    with pytest.raises(BiError, match="failed to parse"):
-        tools_reg._tool_get_reg(None, {"camera": "SecCam_1", "key_path": "AI\\3"})
+    monkeypatch.setattr(reg.Registry, "Registry", open_then_replace)
+    part, whole, age = reg.parse_reg_with_whole(short, "Alerts")
+    assert len(opened) == 1
+    assert part and part == {k: v for k, v in whole.items() if k.split("\\")[0] == "Alerts"}
+    assert len(whole) > len(part) and round(age) == 30
 
 
 def test_profile_1_never_annotated() -> None:

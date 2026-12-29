@@ -13,7 +13,7 @@ from typing import Any
 from .. import reg as reg_mod
 from .. import shapers
 from ..client import BiClients
-from ..errors import BiBadRequest, BiNotFound
+from ..errors import BiBadRequest
 from ..utils.logging import log_tool_usage
 from ..utils.time import refuse_empty
 from .registry import register_tool
@@ -30,26 +30,19 @@ def _tool_get_reg(client: BiClients, args: dict) -> Any:
     refuse_empty(args, "key_path")
     key_path = args.get("key_path") or args.get("key") or None
     include_masks = bool(args.get("include_masks", False))
-    parsed, age_days = reg_mod.parse_reg(short, key_path=key_path)
+    parsed, whole, age_days = reg_mod.parse_reg_with_whole(short, key_path=key_path)
     if args.get("raw"):
         return {
             "camera": short,
             "mtime_age_days": age_days,
             "data": parsed,
         }
-    # Whether a profile copies profile 1 or another camera is up to profile 1.
-    profile_1: dict[str, Any] = {}
-    for page in shapers.unread_profile_1_pages(parsed):
-        try:
-            profile_1.update(reg_mod.parse_reg(short, key_path=page)[0])
-        except BiNotFound:
-            pass  # not in the export: Blue Iris's default, no camera copied
     return shapers.shape_reg(
         parsed,
         camera_short=short,
         mtime_age_days=age_days,
         include_masks=include_masks,
-        profile_1=profile_1,
+        whole=whole,
     )
 
 

@@ -203,14 +203,13 @@ def _walk(
     return out
 
 
-def _parse_hive(path: Path, key_path: str | None) -> dict[str, dict[str, Any]]:
-    """Parse a regf hive file. Returns the flat-by-subkey-path dict.
+def _walk_hive(r: Any, key_path: str | None, short: str) -> dict[str, dict[str, Any]]:
+    """The flat-by-subkey-path dict of an open hive, or of ``key_path`` in it.
 
     Raises ``Registry.RegistryKeyNotFoundException`` if ``key_path`` is set
     and doesn't exist in the hive. Other parser failures propagate as
     whatever exception ``python-registry`` raises.
     """
-    r = Registry.Registry(str(path))
     root = r.root()
     if key_path:
         key = root.find_key(key_path)
@@ -219,14 +218,14 @@ def _parse_hive(path: Path, key_path: str | None) -> dict[str, dict[str, Any]]:
         # full-hive branch below does), never the caller's spelling — the
         # shaper's annotators match page names exactly (audit A1).
         canonical = key.path()[len(root.path()) + 1:]
-        return _walk(key, prefix=canonical, short=path.stem)
+        return _walk(key, prefix=canonical, short=short)
     # Share one budget across every top-level subtree — otherwise a hive
     # with many top-level subkeys could do N×_MAX_HIVE_KEYS work before
     # the guard trips.
     budget: dict[str, int] = {"keys": 0}
     out: dict[str, dict[str, Any]] = {}
     for sub in root.subkeys():
-        out.update(_walk(sub, prefix=sub.name(), budget=budget, short=path.stem))
+        out.update(_walk(sub, prefix=sub.name(), budget=budget, short=short))
     return out
 
 
@@ -268,10 +267,6 @@ def resolve_reg_file(camera_short: str) -> Path:
     return target
 
 
-def mtime_age_days(path: Path) -> float:
-    return (time.time() - path.stat().st_mtime) / 86400.0
-
-
 def list_reg_cameras() -> list[str]:
     """Return camera short names with a ``.reg`` export in ``_reg_dir()``,
     sorted alphabetically. Used by audit tools that need to walk the whole
@@ -288,6 +283,24 @@ def list_reg_cameras() -> list[str]:
     return shorts
 
 
+def _read(
+    camera_short: str, key_path: str | None, *, whole: bool
+) -> tuple[dict[str, Any], dict[str, Any], float]:
+    reg_file = resolve_reg_file(camera_short)
+    try:
+        # One open file for all of it: a refresh can replace the export at any time.
+        with open(reg_file, "rb") as f:
+            age = (time.time() - os.fstat(f.fileno()).st_mtime) / 86400.0
+            r = Registry.Registry(f)
+        parsed = _walk_hive(r, key_path, reg_file.stem)
+        everything = _walk_hive(r, None, reg_file.stem) if whole and key_path else parsed
+    except Registry.RegistryKeyNotFoundException as e:
+        raise BiNotFound(f"key {key_path!r} not found in {reg_file.name}") from e
+    except Exception as e:
+        raise BiError(f"failed to parse {reg_file}: {e}") from e
+    return parsed, everything, age
+
+
 def parse_reg(camera_short: str, key_path: str | None = None) -> tuple[dict[str, Any], float]:
     """Parse the .reg file for ``camera_short``.
 
@@ -300,14 +313,13 @@ def parse_reg(camera_short: str, key_path: str | None = None) -> tuple[dict[str,
     in-process parser surfaces python-registry exceptions directly, so the
     catch-all here is the only crash-isolation boundary the MCP server has.
     """
-    reg_file = resolve_reg_file(camera_short)
-    age = mtime_age_days(reg_file)
-
-    try:
-        parsed = _parse_hive(reg_file, key_path)
-    except Registry.RegistryKeyNotFoundException as e:
-        raise BiNotFound(f"key {key_path!r} not found in {reg_file.name}") from e
-    except Exception as e:
-        raise BiError(f"failed to parse {reg_file}: {e}") from e
-
+    parsed, _, age = _read(camera_short, key_path, whole=False)
     return parsed, age
+
+
+def parse_reg_with_whole(
+    camera_short: str, key_path: str | None = None
+) -> tuple[dict[str, Any], dict[str, Any], float]:
+    """``parse_reg``, plus the whole hive from the same read of the file, for what
+    the asked-for part can't show by itself."""
+    return _read(camera_short, key_path, whole=True)
