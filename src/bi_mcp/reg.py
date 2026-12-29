@@ -157,6 +157,14 @@ def _hide_secrets(vals: dict[str, Any], short: str) -> dict[str, Any]:
     return out
 
 
+def hide_address_secrets(config: Any) -> Any:
+    """A `camconfig` reply with any password in its stream addresses hidden."""
+    if not isinstance(config, dict):
+        return config
+    paths = {k: config[k] for k in ("ippath", "subpath") if k in config}
+    return {**config, **_hide_secrets(paths, "")}
+
+
 def _serialize(v: Any) -> Any:
     # python-registry returns mostly native types for ints / strings; binary
     # values come back as bytes. Hex-encode bytes so the result is portable.

@@ -8,7 +8,7 @@ from .. import shapers
 from ..client import BiClients
 from ..errors import BiBadRequest
 from ..utils.logging import log_tool_usage
-from ..utils.time import date_window, list_filters
+from ..utils.time import database_list, date_window, list_filters
 from .registry import register_tool
 from .tools_status import COMMON_SCHEMA
 
@@ -37,7 +37,7 @@ def _tool_list_clips(client: BiClients, args: dict) -> Any:
         limit = 50 if limit_arg is None else int(limit_arg)
     except (TypeError, ValueError) as e:
         raise BiBadRequest(f"limit must be an integer (got {limit_arg!r})") from e
-    raw = client.call("cliplist", **payload)
+    raw = database_list(client, client.call("cliplist", **payload))
     if args.get("raw"):
         # An explicit limit still caps a raw list (entries stay verbatim).
         if args.get("limit") is not None and isinstance(raw, list):

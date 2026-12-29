@@ -9,8 +9,7 @@ here. Read this first when entering a fresh session.
 
 ## Server identity
 
-- **Wraps:** Blue Iris NVR's HTTP/JSON API + the undocumented `camconfig`
-  cmd, plus a `.reg` export parser for what the API can't reach.
+- **Wraps:** Blue Iris NVR's HTTP/JSON API, plus a `.reg` export parser for what the API can't reach.
 - **Tested against:** Blue Iris **5.9.9.71** (x64) on Windows 10.
 - **Mode:** stdio MCP server. Read-only by default; mutating tools register
   only when `BI_MCP_ALLOW_MUTATIONS=1`.
@@ -30,7 +29,7 @@ here. Read this first when entering a fresh session.
 | "Why did / didn't the email, push or webhook go out for this alert?"     | `bi_list_alerts` → `bi_explain_alert_chain` (needs admin + the camera's `.reg` export; refuses old alerts unless `max_alert_age_h` is raised). On-trigger actions only; for On Reset: `bi_get_actionset(hook="on_reset")` + `bi_list_log` |
 | "Show me trigger zones / AI threshold for camera X"                      | `bi_get_reg(camera="...")` — NOT `bi_get_camera_config`  |
 | "Show me current motion sensitivity / contrast / breaktime"              | `bi_get_camera_motion_config(short="...")` — live, no stale .reg |
-| "What's MQTT/archive/global-schedule state?"                             | `bi_get_sysconfig` (admin required)                      |
+| "What's the archive/global-schedule state?"                             | `bi_get_sysconfig` (admin required)                      |
 | "What's PTZ doing?" / available presets                                  | `bi_get_ptz_status(camera="...")`                        |
 | "Recent errors in BI log"                                                | `bi_list_log(levels=[2], since="-1h")`                   |
 | "Why did SecCam_3 trigger 10 min ago?"                                   | `bi_list_log(camera="SecCam_3", since="-15m", levels=[3])` |
@@ -54,7 +53,7 @@ already hold a camera roster; otherwise call `bi_list_cameras` once and reuse th
 | `bi_get_sysconfig`      | `sysconfig`  |   ✓    |           | Archive/schedule/manrecsec + any DIO/MQTT inline               |
 | `bi_list_cameras`       | `camlist`    |        |           | All cameras + groups                                           |
 | `bi_get_camera_config`  | `camconfig`/`camlist` | (deep needs admin) | | Per-camera config (deep w/ admin, shallow without)        |
-| `bi_get_camera_motion_config` | `camconfig` |   ✓    |           | Live motion + post-trigger settings (`setmotion` + `setpost`); read-only, no `.reg` staleness — AI thresholds NOT included |
+| `bi_get_camera_motion_config` | `camconfig` |   ✓    |           | Live motion + image-posting settings (`setmotion` + `setpost`); read-only, no `.reg` staleness — AI thresholds NOT included |
 | `bi_get_camera_snapshot` | `GET /image/<short>` |        |           | Current JPEG frame from a camera, returned as an MCP image block (renders inline). For live coverage cross-reference + PTZ preset framing checks. |
 | `bi_get_alert_image`    | `alertlist` + `GET /alerts/@<record>` |        |           | STORED alert image (the saved frame), resolved by `camera` + optional `at` time → most-recent alert at/before it. Returns an MCP image block (renders inline) + a text block with record/time/memo. `markup=true` ⇒ v=2 overlay. Use a specific camera, not `Index`. |
 | `bi_list_alerts`        | `alertlist`  |        |           | Recent AI/motion alerts                                        |
@@ -69,7 +68,7 @@ already hold a camera roster; otherwise call `bi_list_cameras` once and reuse th
 | `bi_explain_alert_chain` | `clipstats` + `log` + `alertlist` + (file) |   ✓    |           | One alert's action chain: alert facts, decoded filters per action row, comparator verdicts, ±2-minute log cross-reference. Refuses alerts older than 24h unless `max_alert_age_h` is raised |
 | `bi_trigger_camera`     | `trigger`    |   ✓    |     ✓     | Fire a synthetic motion trigger                                |
 | `bi_set_ptz_preset`     | `ptz` (cmd)  |        |     ✓     | Recall a PTZ preset (1-20)                                     |
-| `bi_set_profile`        | `status` set |   ✓    |     ✓     | Switch active profile                                          |
+| `bi_set_profile`        | `status` set | ✓ or `changeprofile` | ✓ | Switch active profile                                |
 | `bi_export_clip`        | `export`     |        |     ✓     | Async MP4/AVI/WMV export from a clip range (modes: create / status / list). Requires BI user `clipcreate=true` |
 | `bi_update_record`      | `update`     |        |     ✓     | Set memo (≤35 chars) and/or flag bits (flagged/protected/archive/export_flag) on one alert or clip @record. Read-before-write captures previous_memo + previous_flags |
 | `bi_set_camera`         | `camconfig`  |   ✓    |     ✓     | 9 ops: hide, enable, audio, output, manrec, pause, profile+lock, reset (stream reload), reboot. All verify post-write; reset/reboot have extended verify windows. |
@@ -104,8 +103,8 @@ bi_get_clip_info(path=<alerts[i].path>)
       (`clip` is the parent recording, shared by many alerts: no memo, zones 0)
 ```
 
-There is no per-frame bounding-box tool. `tracks` is listed among BI's JSON
-cmds but returns `Access denied` even for admin on 5.9.9.71, and UI3 never
+There is no per-frame bounding-box tool. `tracks` is not a command in the
+manual, and sending it returns `Access denied` even for admin on 5.9.9.71, and UI3 never
 sends it: in UI3's source `tracks` is only a per-alert bitmask in the
 `timeline` reply (which colour tracks the alert draws on). `bi_get_alert_tracks` was
 removed for that reason; don't re-add it. For the AI box on an alert, use
@@ -414,6 +413,15 @@ BI clears the `flagged` bit on a memo-only write, so the tool pins it by default
 (`flagged_auto_preserved: true`). `preserve_flagged=false` gives raw BI behavior. An
 unexpected change comes back as `verified: false`, with `previous_memo` /
 `previous_flags` to revert with. Details: [AGENTS-reference.md](AGENTS-reference.md).
+
+### Rule 7.5 — record numbers change every day
+
+Blue Iris renumbers alerts and clips when it compacts its database, daily by
+default. An `@record` from before that fails or, in principle, names another
+item. Look the alert or clip up again (`bi_list_alerts`, `bi_list_clips`) right
+before `bi_update_record` or `bi_export_clip`; don't reuse one from earlier or
+from notes. While the compact runs, list tools raise "clip database is busy":
+that is not "nothing recorded".
 
 ### Rule 8 — `bi_set_camera` op-specific gotchas
 

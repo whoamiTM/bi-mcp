@@ -13,7 +13,7 @@ session, or an unclassifiable reason), the client logs in once more and
 retries the call transparently; non-auth failures (bad
 camera name, per-cmd capability denial like "Access denied") raise
 immediately. Login failures (wrong user/pass) are NOT retried — Blue Iris
-has built-in brute-force lockout.
+can ban the address after repeated failures.
 """
 
 from __future__ import annotations

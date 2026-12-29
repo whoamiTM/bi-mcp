@@ -8,7 +8,7 @@ from .. import shapers
 from ..client import BiClients
 from ..errors import BiBadRequest
 from ..utils.logging import log_tool_usage
-from ..utils.time import date_window, list_filters
+from ..utils.time import database_list, date_window, list_filters
 from .registry import register_tool
 from .tools_status import COMMON_SCHEMA
 
@@ -32,7 +32,7 @@ def _tool_list_alerts(client: BiClients, args: dict) -> Any:
         limit = 50 if limit_arg is None else int(limit_arg)
     except (TypeError, ValueError) as e:
         raise BiBadRequest(f"limit must be an integer (got {limit_arg!r})") from e
-    raw = client.call("alertlist", **payload)
+    raw = database_list(client, client.call("alertlist", **payload))
     if args.get("raw"):
         # An explicit limit still caps a raw list (entries stay verbatim).
         if args.get("limit") is not None and isinstance(raw, list):
@@ -101,7 +101,7 @@ def register() -> None:
                         "Per UI3 source (additional values it sends): 'zonea'..'zoneh', "
                         "'dio', 'onvif', 'audio', 'external', 'cancelled' (British). "
                         "Crossover: 'flagged' may also return clip items (no 'zones' "
-                        "field); see manual § *cliplist* note on shared views."
+                        "field)."
                     ),
                 },
                 "search": {"type": "string", "description": "Memo substring filter (server-side)."},

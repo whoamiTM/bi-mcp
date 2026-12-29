@@ -119,10 +119,8 @@ def shape_camlist(raw: Any, limit: int | None = None) -> list[dict[str, Any]]:
       * ``nAlerts``, ``nTriggers``, ``nClips``, ``nNoSignal`` — camera-wide
         counters since last reset. Live for enabled cameras; frozen at
         whatever they were when a camera was disabled.
-      * ``newalerts`` — per-camera, per-user unread badge counter. Always
-        ``>= nAlerts`` because the two reset on different cadences
-        (``nAlerts`` only when stats are reset; ``newalerts`` as the user
-        clears the badge in the UI).
+      * ``newalerts`` — per-camera, per-user unread badge counter. It and
+        ``nAlerts`` are reset separately, so either can be the larger.
       * ``ManRecElapsed`` — msec elapsed in the current manual-record
         session; frozen on disable.
 
@@ -155,8 +153,7 @@ def shape_camlist(raw: Any, limit: int | None = None) -> list[dict[str, Any]]:
 def shape_camera_config_deep(raw: Any) -> Any:
     """Shape the `camconfig` response — a single camera's config dict.
 
-    `camconfig` is undocumented in the BI manual but works on 5.9.9.71. The
-    response is a flat dict with a few nested sub-dicts (`setmotion`,
+    Manual § *camconfig*. The response is a flat dict with a few nested sub-dicts (`setmotion`,
     `setpost`, etc.). We don't enumerate every key — BI may add fields over
     time — we just drop empties recursively and ISO-ify recognised timestamps.
     """
@@ -318,13 +315,13 @@ def shape_clip_info(raw: Any, asked: str) -> dict[str, Any]:
     return out
 
 
-def shape_timeline(raw: Any) -> Any:
+def shape_timeline(raw: Any, startdate: int | None = None, msecpp: int = 1000) -> Any:
     """Shape the `timeline` response — 24h activity per camera.
 
     Per BI manual § JSON Interface, the cmd replies with a single object
     ``{colors, alerts, clips}`` where alerts/clips are span arrays carrying no
     timestamp fields (time is derived as ``utc = startdate + x*msecpp``). We
-    pass the dict through verbatim — notably *keeping* empty ``alerts``/``clips``
+    add that time as ``start``/``end``, and otherwise pass the dict through — notably *keeping* empty ``alerts``/``clips``
     arrays so callers can distinguish "no activity" from "field absent", and
     preserving any unknown future BI keys.
     """
@@ -334,8 +331,23 @@ def shape_timeline(raw: Any) -> Any:
             for t in raw
         ]
     if isinstance(raw, dict):
-        return dict(raw)
+        out = dict(raw)
+        for key in ("alerts", "clips"):
+            if startdate is not None and isinstance(raw.get(key), list):
+                out[key] = [_with_times(item, startdate, msecpp) for item in raw[key]]
+        return out
     return raw
+
+
+def _with_times(item: Any, startdate: int, msecpp: int) -> Any:
+    if not isinstance(item, dict):
+        return item
+    times = {
+        name: _iso(startdate + item[x] * msecpp / 1000)
+        for name, x in (("start", "x1"), ("end", "x2"))
+        if isinstance(item.get(x), (int, float))
+    }
+    return {**item, **times}
 
 
 def shape_ptz_status(raw: Any) -> Any:
