@@ -416,7 +416,7 @@ def _select_fail_text(data: dict[str, Any], *, for_display: bool = False) -> str
 
 def _fail_reason(resp: dict[str, Any], token: str | None = None) -> str:
     """Best-effort human-readable reason from a ``result:"fail"`` envelope,
-    without the session ``token`` or any other session it carries."""
+    without the session ``token`` that was sent or one at the top of its data."""
     data = resp.get("data")
     if isinstance(data, dict):
         data = {k: v for k, v in data.items() if k != "session"}

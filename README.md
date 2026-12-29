@@ -257,9 +257,10 @@ the Claude config above sets them, so you don't need a separate file.
 | `BI_MCP_DEBUG` | no | Set to `1` to log to stderr and a rotating file |
 
 If you run from a clone of this repo, you can put these in a `.env` file at its
-root instead; `.env.example` shows the format. An installed copy (pipx, uvx, pip)
-does not read a `.env` from the folder you launch it in: use the MCP config `env`
-block, or environment variables in your shell.
+root instead; `.env.example` shows the format. bi-mcp looks for `.env` in the folder
+it is installed in and the ones above it, not in the folder you launch it from. So
+one installed in `project/.venv` reads `project/.env`, `BI_MCP_ALLOW_MUTATIONS`
+included. With pipx or uvx, use the MCP config `env` block or environment variables.
 
 ### For contributors (editing the source)
 
