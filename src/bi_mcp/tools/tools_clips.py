@@ -10,7 +10,7 @@ from ..errors import BiBadRequest
 from ..utils.logging import log_tool_usage
 from ..utils.time import database_list, date_window, list_filters
 from .registry import register_tool
-from .tools_status import COMMON_SCHEMA
+from .tools_status import COMMON_SCHEMA, OUTSIDE_TEXT
 
 
 @log_tool_usage("bi_list_clips")
@@ -43,7 +43,7 @@ def _tool_list_clips(client: BiClients, args: dict) -> Any:
         if args.get("limit") is not None and isinstance(raw, list):
             return raw[: max(0, limit)]
         return raw
-    return shapers.note_truncation(shapers.shape_cliplist(raw, limit=limit), raw, "clips")
+    return shapers.note_truncation(shapers.shape_cliplist(raw, limit=limit), raw, "clips", most=4096)
 
 
 def register() -> None:
@@ -56,12 +56,15 @@ def register() -> None:
             "recordings; alerts are AI/motion events). Requires 'camera' short name "
             "(or 'Index' for all). Optional 'view' (filter; see schema for full enum), "
             "'startdate'/'enddate' accept unix epoch int, ISO-8601 with a time zone, or relative "
-            "shorthand ('-2h', '-1d'). 'search' (memo substring, server-side), "
+            "shorthand ('-2h', '-1d'), and match when a clip STARTED: a recording already "
+            "running at 'startdate' is not listed, so for 'was it recording at T' use "
+            "bi_get_timeline. 'search' (memo substring, server-side), "
             "'tiles' (true=one entry per day, useful for calendar views). 'limit' "
-            "default 50; a cut list ends with a 'truncated' entry. Crossover note: alert-side view values (e.g. 'alerts', "
+            "default 50; a cut list ends with a 'truncated' entry. Blue Iris sends "
+            "at most the newest 4096 (raw=true doesn't say so). Crossover note: alert-side view values (e.g. 'alerts', "
             "'people', 'zonea') will return *alert* items in this response — they "
             "have an 'msec' field meaning alert length (not clip length) and lack "
-            "the 'zones' field. UI3 v91 fixed a bug where this was mishandled."
+            "the 'zones' field. UI3 v91 fixed a bug where this was mishandled." + OUTSIDE_TEXT
         ),
         schema={
             "type": "object",
@@ -73,13 +76,13 @@ def register() -> None:
                 },
                 "startdate": {
                     "description": (
-                        "Earliest clip. Int (UTC sec), ISO-8601 with a time zone, or relative "
+                        "Earliest clip start. Int (UTC sec), ISO-8601 with a time zone, or relative "
                         "shorthand like '-2h', '-1d'."
                     ),
                 },
                 "enddate": {
                     "description": (
-                        "Latest clip. Int (UTC sec), ISO-8601 with a time zone, or relative "
+                        "Latest clip start. Int (UTC sec), ISO-8601 with a time zone, or relative "
                         "shorthand like '-2h', '-1d'."
                     ),
                 },

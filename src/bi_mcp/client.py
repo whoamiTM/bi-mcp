@@ -49,10 +49,11 @@ DEFAULT_TIMEOUT = 10.0
 # denied" on every cmd until restart (BI 5.9.9.71, inferred from its log).
 _LOGIN_LOCK = threading.Lock()
 
-# After BI rejects a login, the same client reuses that answer for this long.
-# Otherwise parallel calls each send the same wrong password, and BI bans the
-# address after a few rejections.
+# After BI rejects a login, the same client reuses that answer for this long, and
+# six times longer after each further rejection, up to the maximum. Otherwise
+# every call sends the same wrong password, and BI bans the address after a few.
 _REJECTED_LOGIN_COOLDOWN = 10.0
+_REJECTED_LOGIN_COOLDOWN_MAX = 3600.0
 
 # BI reports ``result:"fail"`` for expired sessions AND legitimate cmd
 # failures alike; the ``data.reason`` text is the only discriminator.
@@ -633,6 +634,11 @@ def _describe_reply(status: int, body: bytes) -> str:
     """
     return f"HTTP {status} ({len(body)} bytes)"
 
+_SETTINGS_HINT = (
+    "Set it in the MCP config 'env' block, in .env or as an environment variable. "
+    "BI_HOST is a name or IP address and BI_PORT the web server's port."
+)
+
 
 class BiClient:
     def __init__(
@@ -644,11 +650,11 @@ class BiClient:
         timeout: float = DEFAULT_TIMEOUT,
     ):
         if not host:
-            raise BiBadRequest("BI_HOST is empty in .env")
+            raise BiBadRequest("BI_HOST is empty in .env", hint=_SETTINGS_HINT)
         if not user:
-            raise BiBadRequest("BI_USER is empty in .env")
+            raise BiBadRequest("BI_USER is empty in .env", hint=_SETTINGS_HINT)
         if not password:
-            raise BiBadRequest("BI_PASS is empty in .env")
+            raise BiBadRequest("BI_PASS is empty in .env", hint=_SETTINGS_HINT)
 
         self.host = host
         self.port = int(port)
@@ -657,9 +663,9 @@ class BiClient:
         self._timeout = timeout
         self.session: str | None = None
         self.login_data: dict[str, Any] | None = None
-        # {"last": (when, message)} after a rejected login; used under
-        # _LOGIN_LOCK. A dict so throwaway clones can share it.
-        self._login_rejected: dict[str, tuple[float, str]] = {}
+        # {"last": (when, message, rejections in a row)} after a rejected login;
+        # used under _LOGIN_LOCK. A dict so throwaway clones can share it.
+        self._login_rejected: dict[str, tuple[float, str, int]] = {}
         self._http = httpx.Client(
             base_url=f"http://{self.host}:{self.port}",
             timeout=timeout,
@@ -801,17 +807,22 @@ class BiClient:
             )
         try:
             if not self.session or self.session == stale:
+                rejections = 0
                 if "last" in self._login_rejected:
-                    when, message = self._login_rejected["last"]
-                    if time.monotonic() - when < _REJECTED_LOGIN_COOLDOWN:
+                    when, message, rejections = self._login_rejected["last"]
+                    wait = min(
+                        _REJECTED_LOGIN_COOLDOWN * 6 ** (rejections - 1), _REJECTED_LOGIN_COOLDOWN_MAX
+                    )
+                    left = when + wait - time.monotonic()
+                    if left > 0:
                         raise BiAuthFailed(
-                            f"{message} (not re-sent: rejected less than "
-                            f"{_REJECTED_LOGIN_COOLDOWN:g}s ago)"
+                            f"{message} (not re-sent for another {left:.0f}s, so that Blue Iris "
+                            "doesn't ban this address. After correcting the login, restart bi-mcp.)"
                         )
                 try:
                     self._handshake()
                 except BiAuthFailed as e:
-                    self._login_rejected["last"] = (time.monotonic(), str(e))
+                    self._login_rejected["last"] = (time.monotonic(), str(e), rejections + 1)
                     raise
                 except BiError as e:
                     # The login's reply was lost, not the caller's command: that
@@ -1198,8 +1209,16 @@ def from_env() -> BiClients:
     """
     import os
 
-    host = os.environ.get("BI_HOST", "")
-    port = int(os.environ.get("BI_PORT", "81") or "81")
+    host = os.environ.get("BI_HOST", "").strip()
+    if "/" in host or re.fullmatch(r"[^:]*:[^:]*", host):
+        raise BiBadRequest(
+            "BI_HOST must be only the name or IP address, without 'http://' or a port.",
+            hint=_SETTINGS_HINT,
+        )
+    port_text = os.environ.get("BI_PORT", "").strip() or "81"
+    if not re.fullmatch(r"[0-9]{1,5}", port_text) or not 1 <= int(port_text) <= 65535:
+        raise BiBadRequest("BI_PORT must be a number from 1 to 65535.", hint=_SETTINGS_HINT)
+    port = int(port_text)
 
     read = BiClient(
         host=host,

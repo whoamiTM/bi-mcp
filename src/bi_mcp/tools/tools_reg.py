@@ -78,7 +78,9 @@ def register() -> None:
                     "description": (
                         "Optional registry subkey path relative to the hive root, "
                         "e.g. 'AI\\\\3', 'Motion\\\\1', 'PTZ\\\\Presets', "
-                        "'camevents'. Omit to return the full hive. "
+                        "'camevents'. Omit to return every subkey. The "
+                        "camera's top-level settings (address, audio, clone master...) are "
+                        "never returned: look in Blue Iris. "
                         "Motion off-by-one quirk (per jaydeel on ipcamtalk, "
                         "'legacy reasons'): 'Motion' (no number) = profile 1; "
                         "'Motion\\\\1' = profile 2; 'Motion\\\\2' = profile 3; "

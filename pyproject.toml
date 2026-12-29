@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "bi-mcp"
 version = "0.3.6"
-description = "MCP server for Blue Iris NVR — exposes read-only tools backed by the Blue Iris JSON API"
+description = "MCP server for Blue Iris NVR — cameras, alerts, clips and settings over the Blue Iris JSON API; write tools are off by default"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"

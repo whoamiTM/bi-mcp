@@ -131,13 +131,7 @@ The simplest way to register an MCP server with Claude Code is the
 `claude mcp add` command. From any terminal:
 
 ```bash
-claude mcp add --transport stdio -s user \
-  -e BI_HOST=192.168.1.10 \
-  -e BI_PORT=81 \
-  -e BI_USER=mcp-readonly \
-  -e BI_PASS=your-password-here \
-  bi-mcp \
-  -- bi-mcp-server
+claude mcp add --transport stdio -s user bi-mcp -e BI_HOST=192.168.1.10 -e BI_PORT=81 -e BI_USER=mcp-readonly -e BI_PASS=your-password-here -- bi-mcp-server
 ```
 
 Replace `192.168.1.10` with your Blue Iris box's LAN IP, and the user
@@ -219,6 +213,13 @@ If both of those check out, run the CLI smoke test from a terminal:
 BI_HOST=192.168.1.10 BI_USER=mcp-readonly BI_PASS=... bi-mcp-server check
 ```
 
+In PowerShell on Windows:
+
+```powershell
+$env:BI_HOST="192.168.1.10"; $env:BI_USER="mcp-readonly"; $env:BI_PASS="..."
+bi-mcp-server check
+```
+
 A passing run prints `OK — connected to Blue Iris 5.x.y.z at HOST:PORT,
 N cameras found`. If you see that, the server itself works and the
 problem is on the Claude side: config not loaded, wrong file, app not
@@ -239,7 +240,7 @@ And for poking at tool schemas interactively, the MCP Inspector opens a
 browser UI:
 
 ```bash
-npx @modelcontextprotocol/inspector uvx --from . bi-mcp-server
+npx @modelcontextprotocol/inspector uvx --from bi-mcp bi-mcp-server
 ```
 
 ## Configuration reference
@@ -263,6 +264,8 @@ root instead; `.env.example` shows the format. bi-mcp looks for `.env` in the fo
 it is installed in and the ones above it, not in the folder you launch it from. So
 one installed in `project/.venv` reads `project/.env`, `BI_MCP_ALLOW_MUTATIONS`
 included. With pipx or uvx, use the MCP config `env` block or environment variables.
+Those install inside your home folder, so a `.env` in your home folder is read too:
+don't keep one there with `BI_MCP_ALLOW_MUTATIONS=1` unless you mean it.
 
 ### For contributors (editing the source)
 
@@ -408,6 +411,11 @@ MCP client at a time. It should not be exposed to the internet.
 If you work from a clone of this repo, `.env` is gitignored and you should
 never commit it. If credentials end up in a commit by accident, delete the
 Blue Iris user immediately and create a new one.
+
+Camera names, alert memos, license plates and log lines reach Claude as text, and
+some of it can be written by others: a plate held up to a camera, or the user name
+of a failed login. The tools tell Claude to treat it as data, but that is no
+guarantee. With the control tools on, keep your MCP client's approval prompts on.
 
 ### Admin-gated tools and the two-user setup
 

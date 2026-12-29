@@ -10,7 +10,7 @@ from ..errors import BiBadRequest
 from ..utils.logging import log_tool_usage
 from ..utils.time import database_list, date_window, list_filters
 from .registry import register_tool
-from .tools_status import COMMON_SCHEMA
+from .tools_status import COMMON_SCHEMA, OUTSIDE_TEXT
 
 
 @log_tool_usage("bi_list_alerts")
@@ -38,7 +38,7 @@ def _tool_list_alerts(client: BiClients, args: dict) -> Any:
         if args.get("limit") is not None and isinstance(raw, list):
             return raw[: max(0, limit)]
         return raw
-    return shapers.note_truncation(shapers.shape_alerts(raw, limit=limit), raw, "alerts")
+    return shapers.note_truncation(shapers.shape_alerts(raw, limit=limit), raw, "alerts", most=2048)
 
 
 @log_tool_usage("bi_get_clip_info")
@@ -67,10 +67,13 @@ def register() -> None:
             "Optional 'startdate'/'enddate' accept unix epoch int, ISO-8601 "
             "('2026-05-27T14:09:02Z'), or relative shorthand ('-2h', '-1d'). "
             "'view' (filter; see schema for full enum), 'search' (memo substring). "
-            "'limit' default 50; a cut list ends with a 'truncated' entry. "
+            "'limit' default 50; a cut list ends with a 'truncated' entry. Blue Iris sends "
+            "at most the newest 2048 (raw=true doesn't say so). "
+            "**Alerts the AI cancelled are left out, also with view='all': pass "
+            "view='cancelled' for those** before concluding that nothing triggered. "
             "Crossover note: if 'view' is set to 'flagged', BI may also return *clip* "
             "items here; those clips lack the 'zones' field and their 'msec' is the "
-            "clip length, not alert length."
+            "clip length, not alert length." + OUTSIDE_TEXT
         ),
         schema={
             "type": "object",
@@ -119,7 +122,9 @@ def register() -> None:
         description=(
             "Forensic detail for one clip/alert: resolution, duration, AI/profile/"
             "schedule/zones active at trigger time. For an alert, pass its 'path' from "
-            "bi_list_alerts, not its 'clip' (the shared parent recording: no memo or zones)."
+            "bi_list_alerts, not its 'clip' (the shared parent recording: no memo or zones). "
+            "An alert's length is 'alertmsec'; 'msec', 'filesize' and 'filetype' are the "
+            "parent recording's." + OUTSIDE_TEXT
         ),
         schema={
             "type": "object",

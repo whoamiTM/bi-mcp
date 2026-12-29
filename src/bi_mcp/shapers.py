@@ -281,19 +281,22 @@ def note_truncation(
     raw: Any,
     noun: str,
     advice: str = "Raise 'limit' or narrow the dates to see the rest.",
+    *,
+    most: int | None = None,
 ) -> list[Any]:
     """Append a last entry saying the list was cut, so a cut list can't pass for
-    the whole. Unchanged when everything is shown."""
+    the whole. Unchanged when everything is shown. ``most`` is where Blue Iris
+    itself cuts, newest first and without saying so (seen live, not in the manual)."""
     total = len(raw) if isinstance(raw, list) else 0
-    if total <= len(shown):
-        return shown
-    return [
-        *shown,
-        {
-            "truncated": f"Showing the first {len(shown)} of {total} {noun} Blue Iris returned. "
-            + advice
-        },
-    ]
+    notes = []
+    if total > len(shown):
+        notes.append(f"Showing the first {len(shown)} of {total} {noun} Blue Iris returned. " + advice)
+    if most is not None and total >= most:
+        notes.append(
+            f"Blue Iris never sends more than {most} {noun} at once, so older ones may be missing: "
+            "ask again with 'enddate' set to the date of the oldest one."
+        )
+    return [*shown, {"truncated": " ".join(notes)}] if notes else shown
 
 
 def shape_clip_info(raw: Any, asked: str) -> dict[str, Any]:
