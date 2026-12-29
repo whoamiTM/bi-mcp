@@ -3,8 +3,7 @@
 Given a live alert from ``bi_list_alerts``, walks the camera's decoded
 action set (via ``shape_actionset``) and emits per-row evidence:
 
-- The alert's facts (memo, zones, profile-at-trigger, preset-at-trigger,
-  trigger source) — pulled from ``bi_get_clip_info``.
+- The alert's facts (memo, zones, profile-at-trigger, preset-at-trigger) — pulled from ``bi_get_clip_info``.
 - Each row's decoded filter block, presented as raw facts the caller
   can compare against alert facts. Simple filters (object-in-list,
   profile-membership, zone-presence, source-bit) are left for the agent
@@ -270,6 +269,12 @@ def _evaluate_object_filter(
     }
 
 
+_NO_TRIGGER_SOURCE = (
+    "The alert does not record its trigger source: look for the camera's "
+    "'Triggered: ...' line in bi_list_log. "
+)
+
+
 def _evaluate_wait_row(
     row: dict[str, Any],
     alert_ended: bool | None,
@@ -386,6 +391,15 @@ def _evaluate_wait_row(
     if any_undetermined:
         released: bool | None = None
         reason = "one or more conditions undetermined; downstream rows' status unknown"
+    elif row.get("cancel_if_no_longer_triggered") or row.get("zone_crossing"):
+        # Both decide after the wait whether the rest runs, on what was true at
+        # that moment, which the log doesn't show.
+        released = None
+        reason = (
+            "the wait ended, but it can still cancel the rest (if the camera is "
+            "no longer triggered, or a zone crossing did not happen); downstream "
+            "rows' status unknown"
+        )
     elif all_met:
         released = True
         reason = "all wait conditions met; downstream rows ran"
@@ -505,8 +519,8 @@ def _build_row_explanation(
     out["verdict"] = None
     out["verdict_note"] = (
         "Simple-filter verdict left to caller. Compare alert facts in "
-        "the envelope (memo, profile_at_trigger, zones, trigger_source) "
-        "against this row's `filters` block. Comparator verdicts for "
+        "the envelope (memo, profile_at_trigger, zones_raw) "
+        "against this row's `filters` block. " + _NO_TRIGGER_SOURCE + "Comparator verdicts for "
         "complex cases are under `complex_predicate_evaluations` and "
         "(for wait rows) `wait`."
     )
@@ -515,19 +529,14 @@ def _build_row_explanation(
 
 def _build_alert_facts(
     clip_info: dict[str, Any],
-    path: str,
 ) -> dict[str, Any]:
     """Distill the clip-info response into the facts the comparator and
     the agent both need.
     """
     memo = clip_info.get("memo")
-    # clipstats answers a recorded alert's path with the parent recording's.
-    # A still's differs only by its '.jpg'.
-    replied = clip_info.get("path")
-    parent = replied if replied and replied.split(".")[0] != path.split(".")[0] else None
     return {
-        "path": path if parent else replied or path,
-        **({"clip": parent} if parent else {}),
+        "path": clip_info.get("path"),
+        **({"clip": clip_info["clip"]} if "clip" in clip_info else {}),
         "camera": clip_info.get("camera"),
         "date": clip_info.get("date"),
         "memo": memo,
@@ -635,7 +644,7 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
     #    preset, zones, memo at trigger time — the source of truth for
     #    what the alert "looked like" to BI.
     clip_raw = client.call("clipstats", path=path)
-    clip_info = shapers.shape_clip_info(clip_raw)
+    clip_info = shapers.shape_clip_info(clip_raw, path)
     if not clip_info or "camera" not in clip_info:
         raise BiBadRequest(
             f"bi_explain_alert_chain: clip-info lookup for path={path!r} "
@@ -698,7 +707,7 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
             f"can't identify which alert to analyze."
         )
 
-    alert_facts = _build_alert_facts(clip_info, path)
+    alert_facts = _build_alert_facts(clip_info)
 
     # 2) Pull the camera's decoded action set.
     parsed, age_days = reg_mod.parse_reg(camera, key_path="Alerts")
@@ -866,6 +875,8 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
             "enabled": on_trigger_block.get("enabled"),
             "row_count": len(rows_out),
             "hook": "on_trigger",
+            # Set when this camera's Alerts page copies another camera's.
+            **{k: v for k, v in shaped_actions["meta"].items() if k == "alerts_copied_from"},
         },
         "log_cross_reference": {
             "window_sec": _LOG_WINDOW_SEC,
@@ -880,7 +891,8 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
         "guidance": (
             "Each row's `filters` block lists the simple criteria (objects, "
             "profiles, zones, trigger sources). Compare them against `alert` "
-            "to decide FIRED vs SUPPRESSED for the simple cases. Where this "
+            "to decide FIRED vs SUPPRESSED for the simple cases. "
+            + _NO_TRIGGER_SOURCE + "Where this "
             "tool emits a verdict (UNKNOWN, SUPPRESSED-on-disabled, "
             "WAIT_GATE) or complex_predicate_evaluations, those cover "
             "cases where caller reasoning is error-prone. Cross-check against "
@@ -890,6 +902,8 @@ def _tool_explain_alert_chain(client: BiClients, args: dict) -> Any:
             "repeated log lines under their last date, so anything listed in "
             "`repeated_lines_dated_later` may also have happened at this alert: "
             "its absence from `observed_actions` or `zone_events` proves nothing. "
+            "`actionset_meta.alerts_copied_from` names a camera whose Alerts page "
+            "this one copies: read that camera's action set too. "
             "`retrigger_in_window` is null when that leaves it unknown."
         ),
     }

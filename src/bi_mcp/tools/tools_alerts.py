@@ -51,7 +51,7 @@ def _tool_get_clip_info(client: BiClients, args: dict) -> Any:
     raw = client.call("clipstats", path=path)
     if args.get("raw"):
         return raw
-    return shapers.shape_clip_info(raw)
+    return shapers.shape_clip_info(raw, path)
 
 
 def register() -> None:

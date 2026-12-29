@@ -13,7 +13,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from bi_mcp import cli, reg
+from bi_mcp import cli, reg, shapers
 from bi_mcp.errors import BiAdminRequired, BiBadRequest, BiError, BiMutationsDisabled, BiNotFound
 from bi_mcp.tools import (
     tools_actionset,
@@ -497,7 +497,7 @@ def test_audit_of_an_empty_list_is_an_error():
 # --- bi_explain_alert_chain ---------------------------------------------------
 
 
-def _explain(monkeypatch, *, header, log, **args):
+def _explain(monkeypatch, *, header, log, page=None, **args):
     ts = int(time.time()) - 1800
     client = MagicMock()
     client.call.return_value = {
@@ -509,6 +509,8 @@ def _explain(monkeypatch, *, header, log, **args):
     parsed = {"Alerts\\OnTrigger\\0": {"type": 5, "enabled": 1}}
     if header is not None:
         parsed["Alerts\\OnTrigger"] = header
+    if page is not None:
+        parsed["Alerts\\1"] = page
     monkeypatch.setattr(tools_explain_alert.reg_mod, "parse_reg", lambda *a, **k: (parsed, 0.0))
     return tools_explain_alert._tool_explain_alert_chain(client, {"camera": "a", "path": "@1.bvr", **args})
 
@@ -653,14 +655,53 @@ def test_concurrent_smoke_script_checks_the_verdict(monkeypatch, reply, code):
     [
         ("@13.bvr", "@12.bvr", ("@13.bvr", "@12.bvr")),
         ("@14", "@14.jpg", ("@14.jpg", None)),
+        ("@12.bvr", "@12.bvr", ("@12.bvr", None)),
     ],
 )
-def test_explained_alert_carries_its_own_path(asked, replied, expected):
-    """Blue Iris answers a recorded alert's path with the parent recording's; it was shown as the alert's."""
-    facts = tools_explain_alert._build_alert_facts({"path": replied}, asked)
-    assert (facts["path"], facts.get("clip")) == expected
+def test_clip_info_carries_the_alerts_own_path(asked, replied, expected):
+    """Blue Iris answers a recorded alert's path with the parent recording's; it was
+    shown as the alert's, so a later bi_update_record would have changed the recording."""
+    client = MagicMock()
+    client.call.return_value = {"camera": "a", "path": replied}
+    out = tools_alerts._tool_get_clip_info(client, {"path": asked})
+    assert (out["path"], out.get("clip")) == expected
 
 
 def test_explain_alert_chain_reports_the_path_it_was_given(monkeypatch):
     out = _explain(monkeypatch, header={"enabled": 1}, log=[], path="@2.bvr")
     assert (out["alert"]["path"], out["alert"]["clip"]) == ("@2.bvr", "@1.bvr")
+
+
+def test_explain_says_the_alert_has_no_trigger_source(monkeypatch):
+    """Callers were told to compare rows with an alert field that isn't there."""
+    out = _explain(monkeypatch, header={"enabled": 1}, log=[])
+    says = "The alert does not record its trigger source"
+    assert "trigger_source" not in out["alert"]
+    assert says in out["guidance"] and says in out["rows"][0]["verdict_note"]
+
+
+@pytest.mark.parametrize("setting", [{"reqtrigger": 1}, {"crossing": "A>B"}, {}])
+def test_wait_that_can_still_cancel_the_rest_is_undetermined(setting):
+    """'Cancel if no longer triggered' and zone crossing decide after the wait
+    whether the rest runs; it was reported as run."""
+    row = shapers._shape_action_entry(0, {"type": 13, "enabled": 1, "mode": 2, **setting})
+    got = tools_explain_alert._evaluate_wait_row(row, True, False)
+    assert got["released"] is (None if setting else True)
+
+
+_COPIES = {"Alerts\\1": {"sync": 1, "camsync": "b"}, "Alerts\\OnTrigger": {"enabled": 1}}
+
+
+def test_action_tools_say_when_the_alerts_page_copies_another_camera(monkeypatch):
+    """bi_get_reg labelled this; the action tools showed rows that may not be in use."""
+    for t in (tools_actionset, tools_audit_actions):
+        monkeypatch.setattr(t.reg_mod, "parse_reg", lambda *a, **k: (_COPIES, 0.0))
+    got = tools_actionset._tool_get_actionset(MagicMock(), {"camera": "a"})
+    assert got["meta"]["alerts_copied_from"] == "b"
+    audit = tools_audit_actions._tool_audit_actions(MagicMock(), {"cameras": ["a"]})
+    assert audit["meta"]["cameras_copying_alerts"] == {"a": "b"}
+
+
+def test_explain_says_when_the_alerts_page_copies_another_camera(monkeypatch):
+    out = _explain(monkeypatch, header={"enabled": 1}, log=[], page={"sync": 1, "camsync": "b"})
+    assert out["actionset_meta"]["alerts_copied_from"] == "b"

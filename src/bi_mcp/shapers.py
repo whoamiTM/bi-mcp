@@ -299,15 +299,23 @@ def note_truncation(
     ]
 
 
-def shape_clip_info(raw: Any) -> dict[str, Any]:
+def shape_clip_info(raw: Any, asked: str) -> dict[str, Any]:
     """Shape the `clipstats` response — forensic detail for one clip/alert.
+
+    BI answers a recorded alert's path with the parent recording's. ``path`` is
+    the one ``asked`` for, and the recording's goes under ``clip``, as in
+    bi_list_alerts. A still's reply differs only by its '.jpg'.
 
     Per manual: `offset` is the millisecond offset within the parent clip —
     NOT a timestamp. Don't run it through `_replace_ts`.
     """
     if not isinstance(raw, dict):
         return {"raw": raw}
-    return _drop_empty(_replace_ts(raw, ("utc", "date")))
+    out = _drop_empty(_replace_ts(raw, ("utc", "date")))
+    replied = str(out.get("path") or asked)
+    if replied.split(".")[0] != asked.split(".")[0]:
+        out.update(path=asked, clip=replied)
+    return out
 
 
 def shape_timeline(raw: Any) -> Any:
@@ -1723,6 +1731,9 @@ def shape_actionset(
             ),
         },
     }
+    copied = _copied_camera(parsed.get("Alerts\\1"), camera_short)
+    if copied:
+        out["meta"]["alerts_copied_from"] = copied
     if hook in ("on_trigger", "both"):
         block = collect("OnTrigger")
         if block is not None:
