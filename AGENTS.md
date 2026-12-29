@@ -55,8 +55,8 @@ already hold a camera roster; otherwise call `bi_list_cameras` once and reuse th
 | `bi_list_cameras`       | `camlist`    |        |           | All cameras + groups                                           |
 | `bi_get_camera_config`  | `camconfig`/`camlist` | (deep needs admin) | | Per-camera config (deep w/ admin, shallow without)        |
 | `bi_get_camera_motion_config` | `camconfig` |   ✓    |           | Live motion + post-trigger settings (`setmotion` + `setpost`); read-only, no `.reg` staleness — AI thresholds NOT included |
-| `bi_get_camera_snapshot` | `GET /image/<short>` |        |           | Current JPEG frame from a camera, returned as an MCP image block (renders inline) + base64. For live coverage cross-reference + PTZ preset framing checks. |
-| `bi_get_alert_image`    | `alertlist` + `GET /alerts/@<record>` |        |           | STORED alert image (the saved frame), resolved by `camera` + optional `at` time → most-recent alert at/before it. Returns an MCP image block (renders inline) + a text block with record/time/memo + base64. `markup=true` ⇒ v=2 overlay. Use a specific camera, not `Index`. |
+| `bi_get_camera_snapshot` | `GET /image/<short>` |        |           | Current JPEG frame from a camera, returned as an MCP image block (renders inline). For live coverage cross-reference + PTZ preset framing checks. |
+| `bi_get_alert_image`    | `alertlist` + `GET /alerts/@<record>` |        |           | STORED alert image (the saved frame), resolved by `camera` + optional `at` time → most-recent alert at/before it. Returns an MCP image block (renders inline) + a text block with record/time/memo. `markup=true` ⇒ v=2 overlay. Use a specific camera, not `Index`. |
 | `bi_list_alerts`        | `alertlist`  |        |           | Recent AI/motion alerts                                        |
 | `bi_get_clip_info`      | `clipstats`  |        |           | Forensic clip metadata                                         |
 | `bi_list_clips`         | `cliplist`   |        |           | Recorded clip inventory                                        |

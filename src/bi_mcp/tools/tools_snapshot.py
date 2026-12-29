@@ -56,7 +56,7 @@ def register() -> None:
         _tool_get_camera_snapshot,
         description=(
             "Fetch a single current JPEG frame from a camera via "
-            "`GET /image/<short>`. Returns the image as base64 — the calling "
+            "`GET /image/<short>`. Returns the image itself — the calling "
             "agent decides where (if anywhere) to write it to disk. Useful "
             "for cross-referencing live camera coverage against spatial maps, "
             "verifying PTZ preset framing, or capturing a still without "
