@@ -304,7 +304,7 @@ When `verified=false`, look at `verify_error_kind`:
   a `reset` with no stream dip (the reads may just have missed it: check the
   camera before resetting it again), with `previous` intact. For `lock=false`
   coerced to BI's sticky `lock=2` or `profile=-1` coerced to the global, the
-  `verify_error` text names the way out: enable=false, then enable=true.
+  `verify_error` text names the way out (see Rule 8, enable).
 
 **bi-mcp does not rename cameras.** Blue Iris accepts duplicate names, and
 renaming onto another camera's name, even briefly, wiped that camera's config
@@ -417,7 +417,7 @@ unexpected change comes back as `verified: false`, with `previous_memo` /
 
 ### Rule 8 — `bi_set_camera` op-specific gotchas
 
-- **enable**: either way, BI also resets the camera's own profile and lock, and turning it back on does not restore them. The response carries `previous_profile` and `previous_lock`; put an override back with `profile`+`lock`.
+- **enable**: an override without a hold is lost: BI resets the camera's own profile, and turning it back on does not restore it. A **held** profile (`lock` 1) is not cleared: it comes back when the camera is enabled, and the response carries a `hold_warning`. To clear a hold, send the profile you want with `lock=false` (it reads back `lock` 2), then `enable=false`, then `enable=true`, and check with `bi_get_camera_config`. The response also carries `previous_profile` and `previous_lock`; put a lost override back with `profile`+`lock`.
 - **output**: the BI reply echoes the *pre-write* value, not the new one. The tool re-reads `bi_get_camera_config` to verify — do not interpret the raw reply value as the post-write state.
 - **audio**: toggling audio restarts the camera's stream (~1-2s reconnect lag). Don't follow immediately with a state-sensitive read.
 - **profile+lock**: setting `profile=-1` on an *enabled* camera is silently coerced to the current global profile by BI. Only works as "hold at -1" on a *disabled* camera. Verify the post-write value rather than assuming the requested profile landed.

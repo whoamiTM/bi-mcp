@@ -256,3 +256,25 @@ def test_missed_reset_dip_is_not_reported_as_ignored(monkeypatch, delays) -> Non
 def test_reset_dip_seen_is_verified(monkeypatch) -> None:
     out = tm._tool_set_camera(_ResetStub(monkeypatch, [0.1]), {"camera": "Cam", "reset": True})
     assert out["verified"] is True
+
+
+# --- A held camera profile survives disable/enable (live, 2026-12-29) -------
+
+
+@pytest.mark.parametrize("enable", [False, True])
+@pytest.mark.parametrize("lock", [0, 1, 2])
+def test_enable_warns_when_a_hold_is_on(enable, lock) -> None:
+    st = _Stub(pre={"enabled": not enable, "profile": 2, "lock": lock}, post={"enabled": enable})
+    out = tm._tool_set_camera(st, {"camera": "X", "enable": enable})
+    assert out["ok"] is True
+    if lock == 1:
+        assert "doesn't clear it" in out["hold_warning"]
+        assert "lock=false" in out["hold_warning"]
+    else:
+        assert "hold_warning" not in out
+
+
+def test_profile_minus_one_advice_releases_the_hold_first() -> None:
+    st = _Stub(pre={"profile": 2, "lock": 1}, post={"profile": 1, "lock": 1})
+    text = tm._tool_set_camera(st, {"camera": "X", "profile": -1})["verify_error"]
+    assert text.index("lock=false") < text.index("enable=false") < text.index("enable=true")
