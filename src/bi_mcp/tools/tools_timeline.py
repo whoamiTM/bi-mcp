@@ -9,7 +9,7 @@ from .. import shapers
 from ..client import BiClients
 from ..errors import BiBadRequest
 from ..utils.logging import log_tool_usage
-from ..utils.time import parse_since
+from ..utils.time import date_window, known_camera
 from .registry import register_tool
 from .tools_status import COMMON_SCHEMA
 
@@ -22,23 +22,19 @@ def _tool_get_timeline(client: BiClients, args: dict) -> Any:
     for k in ("camera", "msecpp"):
         if k in args:
             payload[k] = args[k]
-    for k in ("startdate", "enddate"):
-        if k in args and args[k] is not None:
-            try:
-                payload[k] = parse_since(args[k], arg_name=k)
-            except ValueError as e:
-                raise BiBadRequest(str(e)) from e
+    payload.update(date_window(args))
     # BI's timeline cmd defaults a missing enddate to epoch 0, which inverts the
     # window — a lone startdate ("activity since T") returns nothing. A missing
     # startdate is fine (BI treats it as "from the beginning"). So: backfill a
     # missing enddate to now, and default a fully-bare call to a trailing 24h
     # window (matching the tool's name; a rangeless query returns empty spans).
     if "startdate" in payload and "enddate" not in payload:
-        payload["enddate"] = int(time.time())
+        payload["enddate"] = max(int(time.time()), payload["startdate"])
     elif "startdate" not in payload and "enddate" not in payload:
         now = int(time.time())
         payload["enddate"] = now
         payload["startdate"] = now - 86400
+    payload["camera"] = known_camera(client.call("camlist"), args["camera"], group_ok=True)
     raw = client.call("timeline", **payload)
     if args.get("raw"):
         return raw
@@ -62,7 +58,7 @@ def register() -> None:
                 "camera": {"type": "string", "description": "Camera short name. Required."},
                 "startdate": {
                     "description": (
-                        "Window start. Int (UTC sec), ISO-8601, or relative shorthand "
+                        "Window start. Int (UTC sec), ISO-8601 with a time zone, or relative shorthand "
                         "like '-2h', '-1d'. If given without 'enddate', the end "
                         "defaults to now (so 'activity since T' works). Defaults to "
                         "24h before now when both bounds are omitted."
@@ -70,7 +66,7 @@ def register() -> None:
                 },
                 "enddate": {
                     "description": (
-                        "Window end. Int (UTC sec), ISO-8601, or relative shorthand "
+                        "Window end. Int (UTC sec), ISO-8601 with a time zone, or relative shorthand "
                         "like '-2h', '-1d'. Defaults to now if omitted."
                     ),
                 },
@@ -80,7 +76,7 @@ def register() -> None:
                 },
             },
             "required": ["camera"],
-            "additionalProperties": True,
+            "additionalProperties": False,
         },
         annotations={"readOnlyHint": True, "title": "Get BI timeline"},
     )

@@ -139,7 +139,7 @@ def register() -> None:
             "Fetch the STORED alert image (the frame BI saved when an alert "
             "fired) for a camera, resolved by time — not a live frame (that's "
             "bi_get_camera_snapshot). Pass 'camera' (short name) and optional "
-            "'at' (the alert time: ISO-8601, unix epoch int, or relative like "
+            "'at' (the alert time: ISO-8601 with a time zone, unix epoch int, or relative like "
             "'-2h'); omit 'at' for the most recent alert. Returns the most-recent "
             "alert at-or-before 'at' as base64, plus its record/time/memo so you "
             "can confirm which alert came back. Optional 'markup' (bool) requests "
@@ -166,7 +166,7 @@ def register() -> None:
                 },
                 "at": {
                     "description": (
-                        "Alert time. ISO-8601, unix epoch int, or relative "
+                        "Alert time. ISO-8601 with a time zone, unix epoch int, or relative "
                         "shorthand ('-2h', '-1d'). Resolves to the most-recent "
                         "alert at-or-before this time. Omit for the latest alert."
                     ),
@@ -180,7 +180,7 @@ def register() -> None:
                 },
             },
             "required": ["camera"],
-            "additionalProperties": True,
+            "additionalProperties": False,
         },
         annotations={"readOnlyHint": True, "title": "Get BI alert image"},
     )

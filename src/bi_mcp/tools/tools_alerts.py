@@ -8,7 +8,7 @@ from .. import shapers
 from ..client import BiClients
 from ..errors import BiBadRequest
 from ..utils.logging import log_tool_usage
-from ..utils.time import parse_since
+from ..utils.time import date_window, list_filters
 from .registry import register_tool
 from .tools_status import COMMON_SCHEMA
 
@@ -23,15 +23,9 @@ def _tool_list_alerts(client: BiClients, args: dict) -> Any:
     payload: dict[str, Any] = {}
     # `reset=true` clears BI's new-alert counters — a mutation, deliberately
     # not forwarded.
-    for k in ("camera", "view", "search"):
-        if k in args:
-            payload[k] = args[k]
-    for k in ("startdate", "enddate"):
-        if k in args and args[k] is not None:
-            try:
-                payload[k] = parse_since(args[k], arg_name=k)
-            except ValueError as e:
-                raise BiBadRequest(str(e)) from e
+    payload["camera"] = args["camera"]
+    payload.update(list_filters(args))
+    payload.update(date_window(args))
     # limit: null/absent = default; a non-integer is a caller error.
     limit_arg = args.get("limit")
     try:
@@ -44,7 +38,7 @@ def _tool_list_alerts(client: BiClients, args: dict) -> Any:
         if args.get("limit") is not None and isinstance(raw, list):
             return raw[: max(0, limit)]
         return raw
-    return shapers.shape_alerts(raw, limit=limit)
+    return shapers.note_truncation(shapers.shape_alerts(raw, limit=limit), raw, "alerts")
 
 
 @log_tool_usage("bi_get_clip_info")
@@ -73,7 +67,7 @@ def register() -> None:
             "Optional 'startdate'/'enddate' accept unix epoch int, ISO-8601 "
             "('2026-05-27T14:09:02Z'), or relative shorthand ('-2h', '-1d'). "
             "'view' (filter; see schema for full enum), 'search' (memo substring). "
-            "'limit' default 50. "
+            "'limit' default 50; a cut list ends with a 'truncated' entry. "
             "Crossover note: if 'view' is set to 'flagged', BI may also return *clip* "
             "items here; those clips lack the 'zones' field and their 'msec' is the "
             "clip length, not alert length."
@@ -88,13 +82,13 @@ def register() -> None:
                 },
                 "startdate": {
                     "description": (
-                        "Earliest alert. Int (UTC sec), ISO-8601, or relative "
+                        "Earliest alert. Int (UTC sec), ISO-8601 with a time zone, or relative "
                         "shorthand like '-2h', '-1d'."
                     ),
                 },
                 "enddate": {
                     "description": (
-                        "Latest alert. Int (UTC sec), ISO-8601, or relative "
+                        "Latest alert. Int (UTC sec), ISO-8601 with a time zone, or relative "
                         "shorthand like '-2h', '-1d'."
                     ),
                 },
@@ -114,7 +108,7 @@ def register() -> None:
                 "limit": {"type": "integer", "description": "Max alerts (default 50). An explicit limit also caps raw=true output."},
             },
             "required": ["camera"],
-            "additionalProperties": True,
+            "additionalProperties": False,
         },
         annotations={"readOnlyHint": True, "title": "List BI alerts"},
     )
@@ -137,7 +131,7 @@ def register() -> None:
                 },
             },
             "required": ["path"],
-            "additionalProperties": True,
+            "additionalProperties": False,
         },
         annotations={"readOnlyHint": True, "title": "Get BI clip info"},
     )

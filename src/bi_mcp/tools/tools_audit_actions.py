@@ -33,14 +33,13 @@ the most recent re-export. Stale cameras (mtime > 7 days) are listed in
 
 from __future__ import annotations
 
-import re
 from collections import Counter, defaultdict
 from typing import Any, Iterable
 
 from .. import reg as reg_mod
 from .. import shapers
 from ..client import BiClients
-from ..errors import BiBadRequest, BiError
+from ..errors import BiBadRequest, BiError, BiNotFound
 from ..utils.logging import log_tool_usage
 from .registry import register_tool
 from .tools_status import COMMON_SCHEMA
@@ -78,27 +77,17 @@ _SOFT_KIND_KEY: dict[str, tuple[str, ...]] = {
 }
 
 
-def _camera_short_token(value: Any, short: str) -> Any:
-    """Substitute a camera's short name with the ``<CAM>`` token inside
-    string values so per-camera paths like ``ai/SecCam_3/motion`` don't
-    false-positive as outliers.
+_camera_short_token = reg_mod.camera_short_token
 
-    Uses word-boundary matching to avoid mangling prefix-overlapping
-    names: substituting ``SecCam_1`` inside ``ai/SecCam_10/motion`` must
-    NOT yield ``ai/<CAM>0/motion``. The boundary requires that neither
-    neighbor character is alphanumeric or underscore — matching the
-    camera-short regex used by ``reg.resolve_reg_file``.
 
-    Non-string values pass through unchanged; lists recurse.
-    """
-    if isinstance(value, str):
-        if short not in value:
-            return value
-        pattern = rf"(?<![A-Za-z0-9_]){re.escape(short)}(?![A-Za-z0-9_])"
-        return re.sub(pattern, "<CAM>", value)
-    if isinstance(value, list):
-        return [_camera_short_token(v, short) for v in value]
-    return value
+def _path_template(row: dict[str, Any], short: str) -> Any:
+    """What identifies a web action across cameras: its address. For http(s) that
+    leaves out the query's tag, so a camera with an old key there stays with its
+    cohort and shows up as different."""
+    path = _camera_short_token(row.get("path", ""), short)
+    if row.get("protocol") != "mqtt" and isinstance(path, str) and path.count("(hidden #") > 1:
+        return path.rpartition(" (hidden #")[0]
+    return path
 
 
 def _soft_signature(
@@ -116,7 +105,7 @@ def _soft_signature(
     if kind == "do_command":
         return (hook_name, kind, ("command", row.get("command")))
     if kind == "web_or_mqtt":
-        templated = _camera_short_token(row.get("path", ""), short)
+        templated = _path_template(row, short)
         return (hook_name, kind, ("path_template", templated))
     fields = _SOFT_KIND_KEY.get(kind)
     if not fields:
@@ -148,7 +137,7 @@ def _row_signature(row: dict[str, Any], short: str, hook_name: str) -> tuple:
     if kind == "do_command":
         return (hook_name, kind, desc, ("command", row.get("command")))
     if kind == "web_or_mqtt":
-        templated = _camera_short_token(row.get("path", ""), short)
+        templated = _path_template(row, short)
         return (hook_name, kind, desc, ("path_template", templated))
     return (hook_name, kind, desc, None)
 
@@ -546,8 +535,16 @@ def _tool_audit_actions(client: BiClients, args: dict) -> Any:
     cameras = args.get("cameras")
     if cameras is None:
         cameras = reg_mod.list_reg_cameras()
+        if not cameras:
+            reg_dir = reg_mod._reg_dir()  # noqa: SLF001
+            raise BiNotFound(
+                f"No .reg exports found in {reg_dir}, so nothing was audited. Export the "
+                "cameras there, or set BI_MCP_REG_DIR to the folder that holds them."
+            )
     elif not isinstance(cameras, list) or not all(isinstance(c, str) for c in cameras):
         raise BiBadRequest("bi_audit_actions 'cameras' must be a list of strings")
+    elif not cameras:
+        raise BiBadRequest("bi_audit_actions 'cameras' is empty. Leave it out to audit every export.")
 
     hook = args.get("hook", "both")
     if hook not in _VALID_HOOKS:
@@ -570,6 +567,10 @@ def _tool_audit_actions(client: BiClients, args: dict) -> Any:
         if shaped.get("_mtime_age_days", 0) > 7.0:
             stale.append(short)
         shaped_by_camera[short] = shaped
+
+    if not shaped_by_camera:
+        reasons = "; ".join(f"{c}: {why}" for c, why in skip_reasons.items())
+        raise BiNotFound(f"None of the exports could be read, so nothing was audited. {reasons}")
 
     if args.get("raw"):
         # Strip the private mtime helper before returning.
@@ -621,7 +622,8 @@ def register() -> None:
             "easy to spot. **Outliers are NOT necessarily bugs** — they "
             "may be intentional per-camera customizations (e.g. one "
             "camera filtering different trigger sources, or running a "
-            "narrower profile set). Present findings to the user as "
+            "narrower profile set). Passwords, web headers, program "
+            "arguments and http(s) addresses show as '(hidden #tag)': equal tags mean equal values. Present findings to the user as "
             "'values worth confirming' and ask whether each is "
             "intentional. Pure read; no live BI connection."
         ),
@@ -656,7 +658,7 @@ def register() -> None:
                     ),
                 },
             },
-            "additionalProperties": True,
+            "additionalProperties": False,
         },
         annotations={"readOnlyHint": True, "title": "Audit BI action-set cohort divergences"},
     )

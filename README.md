@@ -291,7 +291,9 @@ pytest tests/ -q
 18 read tools register by default. The 6 mutating tools register only when
 `BI_MCP_ALLOW_MUTATIONS=1`. Pass `raw=true` on any tool to get the unshaped
 Blue Iris JSON (on `bi_list_alerts`/`bi_list_clips`/`bi_list_log` an explicit
-`limit` still caps the list). On `bi_set_camera`, `bi_set_profile` and
+`limit` still caps the list). Passwords, keys, program arguments and http(s)
+web-action addresses in `.reg` exports stay hidden either way (in MQTT payloads,
+only what looks like a credential); look in Blue Iris for them. On `bi_set_camera`, `bi_set_profile` and
 `bi_update_record` it raises instead when the change couldn't be confirmed; the
 write may still have run.
 

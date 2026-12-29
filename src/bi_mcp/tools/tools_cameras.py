@@ -44,7 +44,9 @@ def _tool_list_cameras(client: BiClients, args: dict) -> Any:
     if args.get("raw"):
         return raw
     limit = args.get("limit")
-    return shapers.shape_camlist(raw, limit=limit)
+    return shapers.note_truncation(
+        shapers.shape_camlist(raw, limit=limit), raw, "cameras", "Raise 'limit' to see the rest."
+    )
 
 
 @log_tool_usage("bi_get_camera_config")
@@ -230,7 +232,7 @@ def register() -> None:
                 **COMMON_SCHEMA,
                 "limit": {"type": "integer", "description": "Cap number of cameras returned."},
             },
-            "additionalProperties": True,
+            "additionalProperties": False,
         },
         annotations={"readOnlyHint": True, "title": "List BI cameras"},
     )
@@ -255,7 +257,7 @@ def register() -> None:
                 },
             },
             "required": ["short"],
-            "additionalProperties": True,
+            "additionalProperties": False,
         },
         annotations={"readOnlyHint": True, "title": "Get BI camera config"},
     )
@@ -287,7 +289,7 @@ def register() -> None:
                 },
             },
             "required": ["short"],
-            "additionalProperties": True,
+            "additionalProperties": False,
         },
         annotations={"readOnlyHint": True, "title": "Get BI camera motion config"},
     )

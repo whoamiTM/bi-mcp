@@ -40,6 +40,8 @@ class _StubClient:
         self.cmd_calls: list[tuple[str, dict[str, Any]]] = []
 
     def call(self, cmd: str, **payload: Any) -> Any:
+        if cmd == "camlist":  # the name check, not what these tests look at
+            return [{"optionValue": n} for n in ("X", "SecCam_4", "SecCam_5")]
         self.cmd_calls.append((cmd, payload))
         return self._raw
 
