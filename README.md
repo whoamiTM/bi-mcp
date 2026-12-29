@@ -85,7 +85,7 @@ pipx install bi-mcp
 uv tool install bi-mcp
 
 # Try it once without installing anything permanent
-uvx bi-mcp-server check
+uvx --from bi-mcp bi-mcp-server check
 ```
 
 You can also install straight from the GitHub source if you want the
