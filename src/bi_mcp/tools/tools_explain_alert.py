@@ -155,7 +155,9 @@ def _evaluate_compound_predicate(
     for term in terms:
         if not term:
             continue
-        if term.startswith("P") and term[1:].isdigit():
+        # Checked first: a plate can look like a preset (P12345).
+        is_plate = bool(plate) and term.lower() == str(plate).strip().lower()
+        if not is_plate and term.startswith("P") and term[1:].isdigit():
             preset_num = int(term[1:])
             matched = active_preset == preset_num
             components.append(
@@ -180,7 +182,7 @@ def _evaluate_compound_predicate(
                 "matched": present,
             }
             # The plate has its own field, which carries no confidence.
-            if plate and obj == str(plate).strip().lower():
+            if is_plate:
                 comp["matched_plate"] = comp["matched"] = True
             components.append(comp)
             matched = comp["matched"]

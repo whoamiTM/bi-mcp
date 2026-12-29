@@ -116,6 +116,18 @@ def test_plate_has_no_confidence(monkeypatch, term, matched):
     assert _term(_explain(monkeypatch, clip, trig_object=term))["matched"] is matched
 
 
+@pytest.mark.parametrize("box", ["trig_object", "trig_skip"])
+@pytest.mark.parametrize(
+    ("plate", "matched"),
+    [("P12345", True), ("p12345", True), ("ABC123", False)],  # not the plate: a preset, as before
+)
+def test_plate_that_looks_like_a_preset(monkeypatch, box, plate, matched):
+    clip = {"alertmsec": 6000, "memo": "car:91%", "plate": plate, "campreset": 2}
+    term = _term(_explain(monkeypatch, clip, **{box: "car+P12345:80"}))
+    assert term["matched"] is matched
+    assert term["components"][1]["kind"] == ("ai_object" if matched else "ptz_preset")
+
+
 def test_no_plate_is_not_reported(monkeypatch):
     out = _explain(monkeypatch, {"alertmsec": 6000, "memo": "car:91%", "plate": ""}, trig_object="car+ABC123")
     assert "plate" not in out["alert"]
